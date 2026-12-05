@@ -68,6 +68,8 @@ internal const val STORY_SAVE_HELPER = "hushmessengerAddStorySave"
 /** Every notes tip sheet, Make my notes public and Add lyrics included, opens under this fragment tag. */
 internal const val NOTES_TIP_SHEET = "NotesMigNuxBottomSheet"
 internal const val NOTES_TIP_TYPE_ARG = "arg_nux_type"
+/** The chat header's Turn on active status line counts its dismissals under this preference key. */
+internal const val ACTIVE_STATUS_UPSELL_KEY = "an_upsell_thread_header_dismiss_count"
 /** The story viewer caps its Share your own story card per day under this preference key. */
 internal const val STORY_CARD_DATE_KEY = "last_date_creation_card_shown"
 internal const val ANDROIDX_FRAGMENT = "Landroidx/fragment/app/Fragment;"
@@ -112,11 +114,41 @@ private val facebookPlugins = setOf(
 internal var messageTextGetterName: String = ""
 internal var messageIdGetterName: String = ""
 internal var messageIsUnsentGetterName: String = ""
+internal var messageOtidGetterName: String = ""
+internal var messageTimestampGetterName: String = ""
+internal var messageSenderGetterName: String = ""
+internal var messageContentTypeGetterName: String = ""
+internal var messageContentSubtypeGetterName: String = ""
+internal var messageRowInterface: String = ""
 
 internal fun Method.hookId() = "$definingClass->$name(${parameterTypes.joinToString("")})$returnType"
 
+/**
+ * The finders' per-method checks that one shared walk answers, so a method's code is decoded once for all of them
+ * instead of once per finder. A finder called outside [findControls] walks on its own and finds the same methods.
+ */
+private fun sharedChecks(): List<WalkCheck> = listOf(
+    chatPreviewBuilders, chatPreviewReaders, chatBarMenuReaders, storyFinishedLoggers, blockedListBuilders, phoneIdRequesters, phoneIdSenders,
+    nearbyScanSites, wifiIdentitySites, markReadBars, markIconSetters, voiceDownloads, menuTaps, saveVideoRows, moreSheets,
+    audioCasters, trayInsertBuilders, trayPluginClasses, landscapeFlagReaders, mediaOrientationClasses, fontSites,
+    searchBarBuilders, searchScreenHintShapes, carBundleWriters, carExtensionSteps, ringDeciders, menuItemsBuilders,
+    callButtonShapes, summaryPillHandlers, homeHeaders, composerResults, cameraLaunches, chatCameraFactories,
+    captureLaunchers, launcherStarts, cameraUriChecks, internalFileOpens, galleryItemsShapes, galleryHandlerShapes,
+    inboundCopies, tempFolderChecks, configHolders, playoutSwitches, playoutWriters, recordHandovers, recentMediaDetectors,
+    attributionUploads, instantCaptures, pinLimitLoaders, sharedFlagReaders, aiMentionShapes, imagineYourselfReaders, headerRenders, logBars,
+    ringMountClasses, roundingPrinterClasses, legacyRoundings, tileShapeFlags, messageDebugStrings,
+    profileMenuBuilders, profileCallRows, recoveryCodeRows, noteLimitMethods, contactMenuRows, contactDeleteCallbacks, unsendFailures, unsendChecks,
+    searchResultSources, searchSectionTypes, aiChatLaunchers,
+    storyTrayBuilders,
+    messageSoundPickers,
+    rawSoundPlayers,
+)
+
 /** Match semantics first, then require the exact set the build's profile records. */
-internal fun findControls(classes: Iterable<ClassDef>, community: CommunityInboxContract? = findCommunityInbox(classes)): Map<String, List<Method>> {
+internal fun findControls(classes: Iterable<ClassDef>, community: CommunityInboxContract? = findCommunityInbox(classes)): Map<String, List<Method>> =
+    withSharedWalk(classes, sharedChecks()) { findControlsIn(classes, community) }
+
+private fun findControlsIn(classes: Iterable<ClassDef>, community: CommunityInboxContract?): Map<String, List<Method>> {
     // Every build lists the base profile's controls (ControlProfileTest), so these keys are the active build's too. Only
     // the hook ids differ by build, and validateControls compares what's found here with the active build's.
     val found = BASE_PROFILE.hooks.keys.associateWith { mutableListOf<Method>() }
@@ -126,14 +158,21 @@ internal fun findControls(classes: Iterable<ClassDef>, community: CommunityInbox
     val peopleJewelKeys = findPeopleJewelKeys(classes)
     val storyCardKeys = findStoryCardKeys(classes)
     resolveMessageGetterNames(classes)
-    val appIconManagers = findAppIconManagers(classes)
     val stringTables = redexStringTables(classes)
     activeStringTables = stringTables
-    val scan = ControlScan(found, peopleJewelKeys, storyCardKeys, appIconManagers, stringTables)
+    val scan = ControlScan(found, peopleJewelKeys, storyCardKeys, stringTables)
     for (cls in classes) {
         val original = cls.fields.firstOrNull { it.name == "__redex_internal_original_name" }
             ?.initialValue.let { (it as? StringEncodedValue)?.value }
         for (method in cls.methods) scan.visit(cls, original, method)
+    }
+    scan.quicksnapHelper?.let { id ->
+        try {
+            found.getValue("screenshot_viewers").add(resolveQuicksnapSecureHelper(classes, id))
+        } catch (refusal: PatchException) {
+            scan.changedViewer = true
+            screenshotViewerRefusal = refusal.message
+        }
     }
     val searchFieldRender = scan.searchFieldRender
     val changedViewer = scan.changedViewer
@@ -141,7 +180,10 @@ internal fun findControls(classes: Iterable<ClassDef>, community: CommunityInbox
         .firstOrNull { it.returnType == "V" && it.parameterTypes.size == 2 && it.parameterTypes[1] == "I" }
         ?.definingClass
     if (gridBinderType != null) {
-        for (cls in classes) {
+        var last: ClassDef? = null
+        for ((cls, _) in codeReferrers(classes, types = listOf(gridBinderType))) {
+            if (cls === last) continue
+            last = cls
             val instantiates = cls.methods.any { m ->
                 m.implementation?.instructions?.any { insn ->
                     insn.opcode == Opcode.NEW_INSTANCE &&
@@ -169,11 +211,15 @@ internal fun findControls(classes: Iterable<ClassDef>, community: CommunityInbox
     if (changedViewer) found.getValue("screenshot_viewers").clear() else screenshotViewerRefusal = null
     found.getValue(EMOJI_DRAWER).addAll(connectEmojiDrawer(scan.drawerReaders, scan.drawerAnchors, scan.drawerInterfaces))
     found.getValue(INBOX_SEARCH_BAR).addAll(connectSearchBar(scan.searchIconReaders, scan.searchIconAnchors))
+    found.getValue(LONGER_NOTES).addAll(findLongerNotes(classes))
     found.getValue(EMOJI_SEARCH).addAll(findEmojiSearch(classes))
     found.getValue(TAB_BADGES).addAll(findTabBadges(classes))
     found.getValue(FACEBOOK_BADGE).addAll(findFacebookBadge(classes))
     found.getValue(FACEBOOK_PROFILE_HEADER).addAll(findProfileHeader(classes))
     found.getValue(TAB_CONFIG).addAll(findTabConfig(classes))
+    found.getValue(TAB_MENU_FLAG).addAll(findMenuTabFlag(classes))
+    found.getValue(TAB_LABELS).addAll(findTabLabels(classes))
+    found.getValue(TAB_ICONS).addAll(findTabIcons(classes))
     found.getValue(AI_MENTIONS).addAll(findAiMentions(classes))
     found.getValue(AI_COMMANDS).addAll(findAiCommands(classes))
     val searchBars = findAiSearchHint(classes)
@@ -183,6 +229,7 @@ internal fun findControls(classes: Iterable<ClassDef>, community: CommunityInbox
     found.getValue(AI_SUMMARY).addAll(findAiSummary(classes))
     found.getValue(XHE_AUDIO).addAll(findXheAudio(classes))
     found.getValue(DISAPPEARING_SWIPE).addAll(findDisappearingSwipe(classes))
+    found.getValue("allow_screenshot").addAll(findScreenRecordingSites(classes))
     found.getValue(RECENT_MEDIA).addAll(findRecentMedia(classes))
     found.getValue(INSTANTS_BUTTON).addAll(findInstantsButton(classes))
     found.getValue(SAVE_VOICE).addAll(findSaveVoice(classes))
@@ -193,17 +240,42 @@ internal fun findControls(classes: Iterable<ClassDef>, community: CommunityInbox
         findXAnalyticsUploadTimers(classes) + findInProcessUploadStarts(classes, stringTables))
     found.getValue(ATTRIBUTION_UPLOADS).addAll(findAttributionUploads(classes))
     found.getValue(AD_EVENTS).addAll(findAdEvents(classes))
+    found.getValue(DWELL_TRACKING).addAll(findDwellTracking(classes))
     found.getValue(MQTT_TELEMETRY).addAll(findMqttTelemetry(classes))
+    found.getValue(LINK_PLAYER).addAll(findLinkPlayer(classes))
     findPinnedChats(classes).forEach { (hook, methods) -> found.getValue(hook).addAll(methods) }
     val hiddenChats = findHiddenChats(classes)
     hiddenChats.forEach { (hook, methods) -> found.getValue(hook).addAll(methods) }
     found.getValue(CHAT_MENU_ITEMS).addAll(chatMenuRows(hiddenChats))
+    val profileMenus = findProfileMenuItems(classes)
+    found.getValue(PROFILE_MENU_ITEMS).addAll(profileMenus)
+    found.getValue(REMOVE_CONTACT).addAll(findRemoveContact(classes))
+    found.getValue(PROFILE_MENU_CALL).addAll(findProfileMenuCalls(classes, profileMenus, stringTables))
+    found.getValue(REACTION_READ).addAll(findReactionRead(classes, stringTables))
+    found.getValue(SEARCH_SECTIONS).addAll(findSearchSections(classes))
+    found.getValue(SEARCH_ITEMS).addAll(findSearchItems(classes))
+    found.getValue(AI_CHAT_OPEN).addAll(findAiChatOpen(classes))
+    found.getValue(STORY_CREATE_TILE).addAll(findStoryCreateTile(classes))
+    pinnedBarRecipe = resolvePinnedBar(classes, found.getValue(PINNED_BAR).singleOrNull())
+    found.getValue(OPEN_CHAT_SOUND).addAll(findOpenChatSound(classes))
+    found.getValue(OWN_CHAT_SOUNDS).addAll(findOwnChatSounds(classes))
     found.getValue(NEARBY_SCANS).addAll(patchStage("Find nearby scans") { findNearbyScans(classes) })
     found.getValue(WIFI_IDENTITY).addAll(patchStage("Find Wi-Fi identity reads") { findWifiIdentityReads(classes) })
     found.getValue(PHONE_ID_SYNC).addAll(findPhoneIdSync(classes))
+    found.getValue(PASSKEY_LOGIN).addAll(findPasskeyLogin(classes))
+    found.getValue(RECOVERY_CODE_ROW).addAll(findRecoveryCodeRow(classes))
     found.getValue(STORY_HOLD).addAll(findStoryHold(classes))
     found.getValue(CHAT_PREVIEW).addAll(findChatPreview(classes))
     found.getValue(CHAT_PREVIEW_SIZE).addAll(findChatPreviewSize(classes))
+    found.getValue(CHAT_BAR_PLUS_MENU).addAll(findChatBarPlusMenu(classes))
+    found.getValue(INBOX_TYPING).addAll(findInboxTyping(classes))
+    found.getValue(MEDIA_CAPTION).addAll(findMediaCaption(classes))
+    found.getValue(MEDIA_CAPTION_EDITOR).addAll(findMediaCaptionEditor(classes, found.getValue(MEDIA_CAPTION)))
+    found.getValue(MEDIA_CAPTION_CHAT).addAll(findMediaCaptionChat(classes, found.getValue(MEDIA_CAPTION_EDITOR)))
+    found.getValue(MEDIA_CAPTION_DIRECT).addAll(findMediaCaptionDirect(classes))
+    found.getValue(MEDIA_CAPTION_RESULT).addAll(findMediaCaptionResult(classes, found.getValue(MEDIA_CAPTION_EDITOR)))
+    found.getValue(MEDIA_CAPTION_CHIP).addAll(findMediaCaptionChip(classes))
+    found.getValue(MEDIA_CAPTION_CHIP_SEND).addAll(findMediaCaptionChipSend(classes, found.getValue(MEDIA_CAPTION_CHIP)))
     found.getValue(LANDSCAPE_LOCK).addAll(findPortraitLock(classes))
     found.getValue(LANDSCAPE_MEDIA).addAll(findMediaOrientation(classes))
     found.getValue(BLOCKED_LIST_PICTURES).addAll(findBlockedListPictures(classes))
@@ -213,10 +285,13 @@ internal fun findControls(classes: Iterable<ClassDef>, community: CommunityInbox
     found.getValue(FLOATING_TAB_BAR).addAll(findFloatingTabBar(classes))
     found.getValue(TAB_BAR_OVERLAY).addAll(findTabBarOverlay(classes))
     found.getValue(TAB_BAR_SCROLL_AWAY).addAll(findTabBarScrollAway(classes))
+    found.getValue(TAB_SWIPE).addAll(findTabSwipe(classes))
+    found.getValue(FLOATING_PILL).addAll(findFloatingPill(classes))
     found.getValue(AVATAR_SHAPE).addAll(findAvatarShape(classes))
     found.getValue(STORY_RING).addAll(findStoryRing(classes))
     found.getValue(QUIET_CALL_RING).addAll(findQuietCallRing(classes))
     found.getValue(QUIET_CALL_NOTIFICATION).addAll(findQuietCallNotification(classes))
+    found.getValue(QUIET_MODE).addAll(findQuietModeNotify(classes))
     found.getValue(CAR_MESSAGES).addAll(findCarMessages(classes))
     found.getValue(CAR_EXTENSION_GATE).addAll(findCarExtensionGate(classes))
     found.getValue(LOCAL_CHAT_SEARCH).addAll(findLocalChatSearch(classes))
@@ -227,34 +302,53 @@ internal fun findControls(classes: Iterable<ClassDef>, community: CommunityInbox
     found.getValue(AUTO_REPLY).addAll(findMessageLogHook(classes))
     found.getValue(UNSENT_RECALL).addAll(findUnsentRecall(classes))
     found.getValue(UNSENT_CLEAR).addAll(findUnsentClear(classes))
+    found.getValue(MESSAGE_LOG_MEDIA).addAll(findMessageLogMedia(classes))
+    found.getValue(MESSAGE_LOG_LOOKUP).addAll(findMessageLogLookup(classes))
+    found.getValue(MESSAGE_LOG_PREFETCH).addAll(findMessageLogPrefetch(classes))
     found.getValue(QUIET_LOG_CHECK).addAll(findQuietLogCheck(classes))
     found.getValue(QUIET_LOG_DROP).addAll(findQuietLogDrop(classes))
     found.getValue(CHAT_CHANNEL_KEEP).addAll(findChatChannelKeep(classes))
     found.getValue(CHAT_CHANNEL_RAISE).addAll(findChatChannelRaise(classes))
     found.getValue(CHAT_HEAD_VIDEO).addAll(findChatHeadVideo(classes))
+    found.getValue(GROOT_TEXTURE).addAll(findGrootTexture(classes))
     val callButtonBuilders = findCallButtonBuilt(classes, stringTables)
     found.getValue(CALL_BUTTON_BUILT).addAll(callButtonBuilders)
     found.getValue(HIDE_CALL_LISTS).addAll(findCallButtonLists(classes, callButtonBuilders))
     autoReplyPictureRecipe = resolveAutoReplyPictureRecipe(classes)
+    scheduledSendRecipe = resolveScheduledSendRecipe(classes)
     messageLogContract = resolveMessageLogContract(classes)
     quietChatContract = resolveQuietChatContract(classes, messageLogContract)
+    found.getValue(UNSEND_MORE).addAll(findUnsendMore(classes, messageLogContract))
     readReceiptThreadFields = resolveReadReceiptThreadFields(classes)
     val (markReadBar, markReadClick) = findMarkReadButton(classes)
     found.getValue(MARK_READ_BAR).addAll(markReadBar)
     found.getValue(HIDE_CALL_BAR).addAll(markReadBar)
     found.getValue(MARK_READ_CLICK).addAll(markReadClick)
+    found.getValue(LOCAL_READ).addAll(findLocalRead(classes))
     val (logBar, logClick) = findMessageLogButton(classes)
     found.getValue(MESSAGE_LOG_BUTTON).addAll(logBar)
     found.getValue(MESSAGE_LOG_CLICK).addAll(logClick)
-    found.getValue(APP_THEME_PICK).addAll(findAppThemePick(classes))
     found.getValue(SYSTEM_CAMERA).addAll(findSystemCamera(classes))
     found.getValue(EXTERNAL_GALLERY).addAll(findExternalGallery(classes))
     found.getValue(INSTANT_GALLERY).addAll(findInstantGallery(classes))
+    found.getValue(VIEW_ONCE_ANYWHERE).addAll(findViewOnceAnywhere(classes))
     found.getValue(SPECIAL_CONTACTS).addAll(findSpecialContacts(classes))
     found.getValue(MENU_BLUR).addAll(findMenuBlur(classes))
     found.getValue(GALLERY_TEMP_FILE).addAll(findGalleryTempFile(classes))
     found.getValue(GALLERY_TO_CHAT).addAll(findGalleryToChat(classes))
+    found.getValue(PASTE_PHOTO).addAll(findPastePhoto(classes))
     for ((hook, methods) in findCustomFont(classes)) found.getValue(hook).addAll(methods)
+    found.getValue(REFRESH_RATE).addAll(findRefreshRate(classes))
+    found.getValue(STORY_ROW_SIZE).addAll(findStoryRowSize(classes))
+    found.getValue(MARK_READ_LOCALLY).addAll(findMarkReadLocally(classes))
+    found.getValue(UNREAD_BADGE).addAll(findUnreadBadge(classes))
+    found.getValue(CONFIRM_STRANGERS).addAll(findConfirmStrangers(classes))
+    found.getValue(HIDE_CALL_GAMES).addAll(findCallGames(classes))
+    found.getValue(BUBBLE_KEYBOARD).addAll(findBubbleKeyboard(classes))
+    val (selectState, selectBar, selectClick) = findSelectAllChats(classes)
+    found.getValue(SELECT_ALL_STATE).addAll(selectState)
+    found.getValue(SELECT_ALL_BAR).addAll(selectBar)
+    found.getValue(SELECT_ALL_CLICK).addAll(selectClick)
     return found
 }
 
@@ -276,42 +370,62 @@ private fun findStoryCardKeys(classes: Iterable<ClassDef>): Set<String> = classe
             .map { (it as ReferenceInstruction).reference.toString() }
 }.toSet()
 
+/** The methods that write a message row's debug string, with its text, id and unsent fields. */
+internal val messageDebugStrings = MethodCheck {
+    val fields = listOf("text=", "message_id=", "is_unsent=").map(::StringMatch)
+    val test: MethodTest = { _, m -> fields.all { it.inCode(m) } }
+    test
+}
+
 /** The getters the unsent hooks call on a message row, named by the row's debug string and the wrapper that serves it. */
 private fun resolveMessageGetterNames(classes: Iterable<ClassDef>) {
     messageTextGetterName = ""
     messageIdGetterName = ""
     messageIsUnsentGetterName = ""
+    messageOtidGetterName = ""
+    messageTimestampGetterName = ""
+    messageSenderGetterName = ""
+    messageContentTypeGetterName = ""
+    messageContentSubtypeGetterName = ""
+    messageRowInterface = ""
     var rawText = ""
     var rawId = ""
     var rawUnsent = ""
-    val debugText = StringMatch("text=")
-    for (cls in classes) {
+    var rawOtid = ""
+    var rawTimestamp = ""
+    var rawSender = ""
+    var rawContentType = ""
+    var rawContentSubtype = ""
+    var debugClass: ClassDef? = null
+    for ((cls, m) in messageDebugStrings.sites(classes)) {
+        // A class's first debug string is the only one read, and none once the text getter is named.
+        if (cls === debugClass) continue
         if (rawText.isNotEmpty()) break
-        for (m in cls.methods) {
-            val debugCode = m.implementation?.instructions?.toList() ?: continue
-            if (debugCode.none { debugText.matches((it as? ReferenceInstruction)?.reference) }) continue
-            val debugStrs = debugCode.mapNotNull { ((it as? ReferenceInstruction)?.reference as? StringReference)?.string }
-            if ("text=" !in debugStrs || "message_id=" !in debugStrs || "is_unsent=" !in debugStrs) continue
-            var lastRef: DexMethodReference? = null
-            for (insn in debugCode) {
-                val ref = (insn as? ReferenceInstruction)?.reference ?: continue
-                if (insn.opcode == Opcode.INVOKE_INTERFACE && ref is DexMethodReference) {
-                    lastRef = ref
-                } else if (ref is StringReference && lastRef != null) {
-                    when (ref.string) {
-                        "text=" -> if (lastRef.returnType == "Ljava/lang/String;") { rawText = lastRef.name; lastRef = null }
-                        "message_id=" -> if (lastRef.returnType == "Ljava/lang/String;") { rawId = lastRef.name; lastRef = null }
-                        "is_unsent=" -> if (lastRef.returnType == "Z") { rawUnsent = lastRef.name; lastRef = null }
-                    }
+        debugClass = cls
+        var lastRef: DexMethodReference? = null
+        for (insn in m.implementation!!.instructions) {
+            val ref = (insn as? ReferenceInstruction)?.reference ?: continue
+            if (insn.opcode == Opcode.INVOKE_INTERFACE && ref is DexMethodReference) {
+                lastRef = ref
+            } else if (ref is StringReference && lastRef != null) {
+                when (ref.string) {
+                    "text=" -> if (lastRef.returnType == "Ljava/lang/String;") { rawText = lastRef.name; lastRef = null }
+                    "message_id=" -> if (lastRef.returnType == "Ljava/lang/String;") { rawId = lastRef.name; lastRef = null }
+                    "is_unsent=" -> if (lastRef.returnType == "Z") { rawUnsent = lastRef.name; lastRef = null }
+                    "offline_threading_id=" -> if (lastRef.returnType == "Ljava/lang/String;") { rawOtid = lastRef.name; lastRef = null }
+                    "timestamp_ms=" -> if (lastRef.returnType == "J") { rawTimestamp = lastRef.name; lastRef = null }
+                    "sender_id=" -> if (lastRef.returnType == "J") { rawSender = lastRef.name; lastRef = null }
+                    "message_content_type=" -> if (lastRef.returnType == "I") { rawContentType = lastRef.name; lastRef = null }
+                    "message_content_subtype=" -> if (lastRef.returnType == "I") { rawContentSubtype = lastRef.name; lastRef = null }
                 }
             }
-            break
         }
     }
     if (rawText.isNotEmpty()) {
         messageTextGetterName = rawText
         messageIdGetterName = rawId
         messageIsUnsentGetterName = rawUnsent
+        messageOtidGetterName = rawOtid
         for (wrapperCls in classes) {
             if (!wrapperCls.isRowWrapper()) continue
             fun resolve(raw: String, ret: String): String {
@@ -327,6 +441,13 @@ private fun resolveMessageGetterNames(classes: Iterable<ClassDef>) {
             messageTextGetterName = resolve(rawText, "Ljava/lang/String;")
             messageIdGetterName = resolve(rawId, "Ljava/lang/String;")
             messageIsUnsentGetterName = resolve(rawUnsent, "Z")
+            if (rawOtid.isNotEmpty()) messageOtidGetterName = resolve(rawOtid, "Ljava/lang/String;")
+            if (rawTimestamp.isNotEmpty()) messageTimestampGetterName = resolve(rawTimestamp, "J")
+            if (rawSender.isNotEmpty()) messageSenderGetterName = resolve(rawSender, "J")
+            if (rawContentType.isNotEmpty()) messageContentTypeGetterName = resolve(rawContentType, "I")
+            if (rawContentSubtype.isNotEmpty()) messageContentSubtypeGetterName = resolve(rawContentSubtype, "I")
+            // The debug writer reads each item, while encrypted chats' CQL rows serve the row interface the wrapper does.
+            messageRowInterface = wrapperCls.interfaces.single().toString()
             break
         }
     }
@@ -360,11 +481,11 @@ private class ControlScan(
     val found: Map<String, MutableList<Method>>,
     val peopleJewelKeys: Set<String>,
     val storyCardKeys: Set<String>,
-    val appIconManagers: Set<String>,
     val stringTables: Map<String, Map<Int, String>>,
 ) {
     var searchFieldRender: Method? = null
     var changedViewer = false
+    var quicksnapHelper: String? = null
     val drawerReaders = mutableListOf<Method>()
     val drawerAnchors = mutableListOf<Method>()
     val drawerInterfaces = mutableMapOf<String, List<String>>()
@@ -378,13 +499,21 @@ private class ControlScan(
     val peopleSearch = StringMatch(PEOPLE_SEARCH_SOURCE)
     val drawerRefresh = StringMatch(DRAWER_REFRESH)
     val notesTip = StringMatch(NOTES_TIP_SHEET)
+    val reportUserStatus = StringMatch(REPORT_USER_STATUS)
+    val updateAppState = StringMatch(UPDATE_APP_STATE)
+    val foregroundAvailability = StringMatch(FOREGROUND_AVAILABILITY)
 
     fun visit(cls: ClassDef, original: String?, method: Method) {
         if ((cls.type == EPHEMERAL_VIEWER && (method.name in EPHEMERAL_DIALOGS || method.name == "onResume")) ||
             (cls.type == QUICKSNAP_VIEWER && method.name == "onCreateView")) {
             try {
-                method.screenshotViewerSites()
-                found.getValue("screenshot_viewers").add(method)
+                // 588's Quicksnap viewer hands its window to a helper, which is checked once every class is in.
+                val helper = if (cls.type == QUICKSNAP_VIEWER) method.quicksnapSecureHelper() else null
+                if (helper != null) quicksnapHelper = helper
+                else {
+                    method.screenshotViewerSites()
+                    found.getValue("screenshot_viewers").add(method)
+                }
             } catch (refusal: PatchException) {
                 // The reason would be lost behind the generic "hooks differ", so validateControls repeats it.
                 changedViewer = true
@@ -412,8 +541,6 @@ private class ControlScan(
             for ((key, spec) in pluginGates) if (anchors.any { it in spec.anchors }) add(key)
         }
         if (gate && "com.facebook.messaging.friendsinboxunit.plugins.inboxunit.FriendsInboxUnitKillSwitch" in strings) add("stories")
-        if (cls.type in appIconManagers && method.isAppIconGate()) add(APP_ICONS)
-        if (method.isAppThemeGate()) add(APP_THEMES)
         if (gate) {
             val shortcuts = instructions.filter { it.opcode == Opcode.NEW_INSTANCE }
                 .mapNotNull { ((it as? ReferenceInstruction)?.reference as? TypeReference)?.type }
@@ -468,6 +595,16 @@ private class ControlScan(
             !AccessFlags.STATIC.isSet(method.accessFlags) &&
             instructions.any { (it as? NarrowLiteralInstruction)?.narrowLiteral == FLAG_SECURE } &&
             refs.any { it.toString() == "Landroid/view/Window;->addFlags(I)V" }) add("allow_screenshot")
+        // Our own active status: the msys self-report, the msys app-state report, the gateway stream's write request
+        // (#243) and each MQTT client-settings publisher.
+        if (cls.type == PRESENCE_MANAGER && ret == "V" && params == listOf("Z") &&
+            !AccessFlags.STATIC.isSet(method.accessFlags) && refs.any { reportUserStatus.matches(it) }) add(APPEAR_OFFLINE)
+        if (ret == "V" && params == listOf("Z") && !AccessFlags.STATIC.isSet(method.accessFlags) &&
+            refs.any { updateAppState.matches(it) } && MSYS_PRESENCE_UPDATE in strings) add(APPEAR_OFFLINE)
+        if (cls.type == PRESENCE_WRITE_REQUEST && method.name == "<init>" && params == PRESENCE_WRITE_PARAMETERS) add(APPEAR_OFFLINE)
+        if (ret == "V" && params.size == 2 && params[0] == FB_SHARED_PREFERENCES &&
+            !AccessFlags.STATIC.isSet(method.accessFlags) && refs.any { foregroundAvailability.matches(it) } &&
+            CLIENT_SETTINGS_TOPIC in strings) add(AVAILABILITY_SETTING)
         if (cls.type == MEDIA_TRANSCODER && method.hookId() in ORIGINAL_PHOTO_HOOKS) add("original_photo")
         if (cls.type == MEDIA_TRANSCODER && method.isVideoTranscode(strings)) {
             add(ORIGINAL_VIDEO)
@@ -475,12 +612,13 @@ private class ControlScan(
         }
         if (ret == "V" && method.isKeepUnsentShape() && strings.any { "ACTION_REVOKE_MESSAGE" in it }) add("keep_unsent")
         // Both unsent hooks call the wrapper's own message id getter, so the wrapper that holds them has to have one.
+        // Encrypted chats read their rows straight from a CQL result set, so those row classes get the same hooks.
         if (messageTextGetterName.isNotEmpty() && method.name == messageTextGetterName &&
             ret == "Ljava/lang/String;" && params == listOf("I") &&
-            cls.isRowWrapper() && cls.hasMessageIdGetter()) add("unsent_indicator")
+            (cls.isRowWrapper() || cls.isCqlRowWrapper()) && cls.hasMessageIdGetter()) add("unsent_indicator")
         if (messageIsUnsentGetterName.isNotEmpty() && method.name == messageIsUnsentGetterName &&
             ret == "Z" && params == listOf("I") &&
-            cls.isRowWrapper() && cls.hasMessageIdGetter()) add("delta_unsent")
+            (cls.isRowWrapper() || cls.isCqlRowWrapper()) && cls.hasMessageIdGetter()) add("delta_unsent")
         // The gates are private instance methods with no parameter.
         if (ret == "Z" && params.isEmpty() && !AccessFlags.STATIC.isSet(method.accessFlags) &&
             strings.any { "SearchAiagentImplementationsKillSwitch" in it }) add("ai_search")
@@ -512,6 +650,8 @@ private class ControlScan(
         // An open chat marks itself read, which also sends Seen, only through the job its seen handler schedules here.
         if (method.isChatSeenBroadcast()) add(HIDE_READ_RECEIPTS)
         if (method.isReplyReadDispatch()) add(REPLY_READ)
+        // Delivered goes out as a batch from one manager, which publishes its own op name over its own topic.
+        if (method.isDeliveryReceiptSend()) add(DELIVERY_RECEIPT)
         // Opening a story card sends its seen state through the handler Messenger tags with this name.
         if (ret == "V" && params == listOf(MONTAGE_CARD, "Z") &&
             !AccessFlags.STATIC.isSet(method.accessFlags) && STORY_MARK_READ_TAG in strings) add("anonymous_stories")
@@ -527,6 +667,9 @@ private class ControlScan(
         // The story viewer adds its Share your own story card only while this daily cap check passes.
         if (AccessFlags.STATIC.isSet(method.accessFlags) && ret == "Z" && params == listOf(cls.type) &&
             refs.any { it.toString() in storyCardKeys }) add("growth_story_card")
+        // The chat header shows its Turn on active status line only while this upsell check passes.
+        if (AccessFlags.STATIC.isSet(method.accessFlags) && ret == "Z" && params.size == 2 &&
+            params[0].toString() == FB_USER_SESSION && ACTIVE_STATUS_UPSELL_KEY in strings) add("growth_active_status")
         if (cls.type == ANDROIDX_FRAGMENT && method.hookId() == FRAGMENT_ANIMATION) add("chat_animation")
         // The chat and the inbox under it inherit that answer. androidx needs each fragment's no-argument
         // constructor, so it names the class the animation hook tells apart.
@@ -534,7 +677,16 @@ private class ControlScan(
             if (original == CHAT_FRAGMENT_NAME) add("chat_fragment")
             if (original == "M4TabNavigationFragment") add("chat_inbox")
         }
-        if (original == CHAT_FRAGMENT_NAME && method.isChatJumpView()) add(CHAT_JUMP)
+        // Six controls open at the chat's own view handover: the jump menu, the screenshot block, the dimmer, the
+        // translucent bars, the chat bar's + menu and the pinned message bar.
+        if (original == CHAT_FRAGMENT_NAME && method.isChatJumpView()) {
+            add(CHAT_JUMP)
+            add(SECURE_CHAT)
+            add(INVISIBLE_BUTTONS)
+            add(IOS_BARS)
+            add(CHAT_BAR_PLUS)
+            add(PINNED_BAR)
+        }
         // Chats on Messenger's older route open in this fragment, which loads its own animation.
         if (original == "ThreadViewFragment" && method.name == "onCreateAnimation" &&
             method.hookId() == "${cls.type}->onCreateAnimation(IZI)$ANIMATION") add("chat_legacy")
@@ -583,22 +735,32 @@ internal fun MutableMethod.injectFeatureSwitch(key: String) {
 internal fun MutableMethod.injectPluginGate(key: String) {
     validatePluginGate()
     val code = implementation!!.instructions
-    val owner = (code.first() as TwoRegisterInstruction).registerB
-    val cache = (code.first() as ReferenceInstruction).reference
+    val self = implementation!!.registerCount - 1
+    val cache = (code.elementAt(pluginGateHead()) as ReferenceInstruction).reference
     val disabled = (code[code.size - 4] as ReferenceInstruction).reference
+    // Past v15 iget-object and iput-object can't name this, so a wide gate reads it through v0 and v1 the way its own head does.
+    val (read, write) = if (self < 16) "iget-object v0, v$self, $cache" to "iput-object v0, v$self, $cache"
+    else "move-object/from16 v0, v$self\niget-object v0, v0, $cache" to "move-object/from16 v1, v$self\niput-object v0, v1, $cache"
     addInstructionsWithLabels(0, """
-        iget-object v0, v$owner, $cache
+        $read
         if-nez v0, :stock_behavior
         const-string v0, "$key"
         invoke-static {v0}, $SETTINGS->enabled(Ljava/lang/String;)Z
         move-result v0
         if-eqz v0, :stock_behavior
         sget-object v0, $disabled
-        iput-object v0, v$owner, $cache
+        $write
         const/4 v0, 0x0
         return v0
     """.trimIndent(), ExternalLabel("stock_behavior", getInstruction(0)))
 }
+
+/**
+ * Where a plugin gate's cache read is: first, or second after a gate with more than 16 registers copies this into v0
+ * with `move-object/from16` (588's thread settings composites, whose Customize gates take 22).
+ */
+private fun MutableMethod.pluginGateHead(): Int =
+    if (implementation!!.instructions.firstOrNull()?.opcode == Opcode.MOVE_OBJECT_FROM16) 1 else 0
 
 /** The notes tip launcher: an instance suspend call whose result is whether it showed a sheet. */
 internal fun MutableMethod.validateNotesTips() {
@@ -627,26 +789,32 @@ internal fun MutableMethod.injectNotesTips() {
 internal fun MutableMethod.validatePluginGate() {
     validateScratch()
     val code = implementation!!.instructions
-    val first = code.firstOrNull() as? TwoRegisterInstruction
-    val enabled = code.getOrNull(1)
-    val disabled = code.getOrNull(2)
+    val self = implementation!!.registerCount - 1
+    val head = pluginGateHead()
+    // A wide gate's copy of this: v0 from this, and nothing but the tail's sentinel load or a rethrow handler writes v0.
+    val copy = code.firstOrNull() as? TwoRegisterInstruction
+    val rethrown = rethrowOnlyWrites(code, implementation!!.tryBlocks)
+    val handlers = rethrown.flatMap { start -> start..(start + 1 until code.size).first { code[it].opcode == Opcode.THROW } }.toSet()
+    val first = code.getOrNull(head) as? TwoRegisterInstruction
+    val enabled = code.getOrNull(head + 1)
+    val disabled = code.getOrNull(head + 2)
     val enabledRegister = (enabled as? OneRegisterInstruction)?.registerA
     val disabledRegister = (disabled as? OneRegisterInstruction)?.registerA
     val tail = code.takeLast(5)
     val cache = tail.getOrNull(0) as? TwoRegisterInstruction
     val compare = tail.getOrNull(2) as? TwoRegisterInstruction
-    if (code.firstOrNull()?.opcode != Opcode.IGET_OBJECT || first?.registerA != 0 ||
-        first.registerB != implementation!!.registerCount - 1 ||
+    if ((head == 1 && (copy?.registerA != 0 || copy.registerB != self || first?.registerB != 0 || first.registerA != 1 ||
+            (1 until code.size - 5).any { it !in handlers && code[it].writesEither(0, null) })) ||
+        (head == 0 && (first?.registerA != 0 || first.registerB != self)) ||
+        code.elementAtOrNull(head)?.opcode != Opcode.IGET_OBJECT || first == null ||
         enabled?.opcode != Opcode.CONST_4 || (enabled as? WideLiteralInstruction)?.wideLiteral != 1L ||
         disabled?.opcode != Opcode.CONST_4 || (disabled as? WideLiteralInstruction)?.wideLiteral != 0L ||
-        enabledRegister !in 2 until implementation!!.registerCount - 1 ||
-        disabledRegister !in 2 until implementation!!.registerCount - 1 || enabledRegister == disabledRegister ||
-        rethrowOnlyWrites(code, implementation!!.tryBlocks).let { rethrown ->
-            code.withIndex().drop(3).any { (index, instruction) -> index !in rethrown && instruction.writesEither(enabledRegister, disabledRegister) }
-        } ||
+        enabledRegister !in 2 until self ||
+        disabledRegister !in 2 until self || enabledRegister == disabledRegister ||
+        code.withIndex().drop(head + 3).any { (index, instruction) -> index !in rethrown && instruction.writesEither(enabledRegister, disabledRegister) } ||
         tail.map { it.opcode } != listOf(Opcode.IGET_OBJECT, Opcode.SGET_OBJECT, Opcode.IF_EQ, Opcode.RETURN, Opcode.RETURN) ||
         cache?.registerA != 1 || cache.registerB != first.registerB ||
-        (tail[0] as? ReferenceInstruction)?.reference != (code[0] as? ReferenceInstruction)?.reference ||
+        (tail[0] as? ReferenceInstruction)?.reference != (code[head] as? ReferenceInstruction)?.reference ||
         (tail[1] as? ReferenceInstruction)?.reference.toString() != activeProfile.pluginSentinel ||
         (tail[1] as? OneRegisterInstruction)?.registerA != 0 || compare?.registerA != 1 || compare.registerB != 0 ||
         (tail[2] as? OffsetInstruction)?.codeOffset != 3 ||
@@ -936,12 +1104,32 @@ internal fun ClassDef.isRowWrapper(): Boolean =
         fields.filter { !AccessFlags.STATIC.isSet(it.accessFlags) }.let { it.size == 1 && it[0].type == "Ljava/util/List;" } &&
         methods.any { it.name == "getCount" && it.returnType == "I" && it.parameterTypes.isEmpty() }
 
+internal const val CQL_RESULT_SET = "Lcom/facebook/msys/mci/CQLResultSet;"
+
+/** The getters an encrypted chat's text hook reads besides the message id, by name and return type. */
+private fun cqlRowGetters() = listOf(messageOtidGetterName to "Ljava/lang/String;", messageTimestampGetterName to "J",
+    messageSenderGetterName to "J", messageContentTypeGetterName to "I", messageContentSubtypeGetterName to "I")
+
+/**
+ * A row class built on a CQL result set that serves the message row interface itself, the way encrypted chats get their
+ * rows. Its text hook also asks for the row's offline threading id, time, sender, content type and subtype, so a class
+ * without those getters is left alone.
+ */
+internal fun ClassDef.isCqlRowWrapper(): Boolean =
+    messageRowInterface.isNotEmpty() && cqlRowGetters().all { (name, _) -> name.isNotEmpty() } &&
+        !AccessFlags.ABSTRACT.isSet(accessFlags) && !AccessFlags.INTERFACE.isSet(accessFlags) &&
+        interfaces.map { it.toString() } == listOf(messageRowInterface) &&
+        methods.any { it.name == "<init>" && it.parameterTypes.map { p -> p.toString() } == listOf(CQL_RESULT_SET) } &&
+        cqlRowGetters().all { (name, ret) ->
+            methods.any { it.name == name && it.returnType == ret && it.parameterTypes.map { p -> p.toString() } == listOf("I") }
+        }
+
 /** The unsent hooks are assembled with the message id getter's name, so an empty or missing one stops discovery. */
 internal fun ClassDef.hasMessageIdGetter(): Boolean = messageIdGetterName.isNotEmpty() &&
     methods.any { it.name == messageIdGetterName && it.returnType == "Ljava/lang/String;" && it.parameterTypes == listOf("I") }
 
-/** The Notifications tab's server flag ID as 587 numbers it (586 read 72344145666062935). Meta renumbers it with each release. */
-private const val PEOPLE_SERVER_FLAG = 72344137076128710L
+/** The Notifications tab's server flag ID as 588 numbers it (587 read 72344137076128710). Meta renumbers it with each release. */
+private const val PEOPLE_SERVER_FLAG = 72344141371096311L
 
 /**
  * Where the Notifications tab loads its server flag: the method's only constant with that value, at 17, after the
@@ -1198,15 +1386,17 @@ internal fun MutableMethod.injectMenuDrawerAdd() {
 }
 
 private const val IMMUTABLE_LIST_BUILDER = "Lcom/google/common/collect/ImmutableList\$Builder;"
+private const val KEYBOARD_TABS_ADD_ALL = "$IMMUTABLE_LIST_BUILDER->addAll(Ljava/lang/Iterable;)$IMMUTABLE_LIST_BUILDER"
 
 /**
  * The composer fills the keyboard's tab list inline and returns it: a local ArrayList of tab items goes into a fresh
- * ImmutableList.Builder through one static call that adds it all and builds, as 583 did (584 to 586 called addAll and
- * then a static build):
+ * ImmutableList.Builder through one static call that adds it all and builds, as 583 and 587 did, or (584 to 586, and
+ * 588 with a virtual build) through the builder's own addAll:
  *
  *     invoke-static {}, ImmutableList;->builder()
  *     move-result-object vB
  *     invoke-static {vB, vList}, <static (Builder, Iterable) -> ImmutableList>
+ *     (or invoke-virtual {vB, vList}, ImmutableList$Builder;->addAll(Iterable)ImmutableList$Builder)
  *
  * Returns the copy's index and list register.
  */
@@ -1215,8 +1405,9 @@ internal fun MutableMethod.validateKeyboardTabsInline(): Pair<Int, Int> {
     val code = implementation!!.instructions.toList()
     val copy = code.indices.filter { index ->
         val call = (code[index] as? ReferenceInstruction)?.reference as? DexMethodReference
-        code[index].opcode == Opcode.INVOKE_STATIC && call != null && call.returnType == IMMUTABLE_LIST &&
-            call.parameterTypes.map { it.toString() } == listOf(IMMUTABLE_LIST_BUILDER, "Ljava/lang/Iterable;")
+        call != null && ((code[index].opcode == Opcode.INVOKE_STATIC && call.returnType == IMMUTABLE_LIST &&
+            call.parameterTypes.map { it.toString() } == listOf(IMMUTABLE_LIST_BUILDER, "Ljava/lang/Iterable;")) ||
+            (code[index].opcode == Opcode.INVOKE_VIRTUAL && call.toString() == KEYBOARD_TABS_ADD_ALL))
     }.singleOrNull()
     // Code inserted before a jump target would be skipped by whatever jumps there.
     if (returnType != IMMUTABLE_LIST || copy == null || copy < 2 || copy in jumpTargets()) changed()
@@ -1441,9 +1632,48 @@ internal fun MutableMethod.injectKeepUnsent() {
     """.trimIndent(), ExternalLabel("stock_behavior", getInstruction(0)))
 }
 
-internal fun MutableMethod.validateUnsentIndicator() {
+/**
+ * Whether the getter reads one column straight from its row's CQL result set into v0 and returns it, the way encrypted
+ * chats' row classes do: `iget-object v1, p0, resultSet; const/16 v0, column; invoke-interface {v1, p1, v0}, get(II);
+ * move-result v0; return v0`, in a four-register instance method, so v1 is free once the column is read.
+ */
+private fun MutableMethod.readsOneCqlColumn(getter: String, moveResult: Opcode, ret: Opcode): Boolean {
+    val code = implementation!!.instructions.toList()
+    if (code.map { it.opcode } != listOf(Opcode.IGET_OBJECT, Opcode.CONST_16, Opcode.INVOKE_INTERFACE, moveResult, ret)) return false
+    val read = (code[2] as ReferenceInstruction).reference as? DexMethodReference ?: return false
+    // Only v0 and v1 are written, so p0 and p1 still hold the row and its index for the hook's own calls.
+    val writes = listOf(1, 0, -1, 0, 0)
+    return read.definingClass == CQL_RESULT_SET && "${read.name}(${read.parameterTypes.joinToString("")})${read.returnType}" == getter &&
+        code.indices.all { writes[it] < 0 || (code[it] as OneRegisterInstruction).registerA == writes[it] } &&
+        implementation!!.registerCount == 4 && !AccessFlags.STATIC.isSet(accessFlags)
+}
+
+/**
+ * Which route the text hook already carries, for a getter two controls selected: true for an encrypted chat's row,
+ * which calls the class's own helper, false for the list wrapper's row, which calls the extension straight. Null while
+ * the getter is still stock. Both controls share one block, so the second one through leaves it alone.
+ */
+internal fun MutableMethod.unsentIndicatorRouted(): Boolean? {
+    val calls = implementation?.instructions?.toList().orEmpty()
+        .mapNotNull { ((it as? ReferenceInstruction)?.reference as? DexMethodReference) }
+    if (calls.any { it.name == UNSENT_ROW_HELPER }) return true
+    if (calls.any { it.definingClass == SETTINGS && it.name == "labelKeptUnsent" }) return false
+    return null
+}
+
+/** Whether the text hook sits in an encrypted chat's CQL row class (true) or the list wrapper other chats use (false). */
+internal fun MutableMethod.validateUnsentIndicator(): Boolean {
     if (returnType != "Ljava/lang/String;") throw PatchException("Messenger controls: unsent_indicator hook must return String")
     if (parameterTypes != listOf("I")) throw PatchException("Messenger controls: unsent_indicator hook must take one int param")
+    // Already routed by the other control that selected this getter: the stock-body checks below no longer apply.
+    unsentIndicatorRouted()?.let { return it }
+    if (readsOneCqlColumn("getString(II)Ljava/lang/String;", Opcode.MOVE_RESULT_OBJECT, Opcode.RETURN_OBJECT)) {
+        if (messageOtidGetterName.isEmpty()) throw PatchException("Messenger controls: unsent_indicator hook needs the row's threading id getter")
+        if (messageTimestampGetterName.isEmpty() || messageSenderGetterName.isEmpty() || messageContentTypeGetterName.isEmpty() ||
+            messageContentSubtypeGetterName.isEmpty())
+            throw PatchException("Messenger controls: unsent_indicator hook needs the row's time, sender, content type and subtype getters")
+        return true
+    }
     val code = implementation!!.instructions.toList()
     // 584 takes the row from the wrapper's list, casts it and asks it for its text, ending in v0.
     val shape = listOf(Opcode.IGET_OBJECT, Opcode.INVOKE_INTERFACE, Opcode.MOVE_RESULT_OBJECT, Opcode.CHECK_CAST,
@@ -1452,12 +1682,27 @@ internal fun MutableMethod.validateUnsentIndicator() {
     if (code.map { it.opcode } != shape || (code.last() as OneRegisterInstruction).registerA != 0 || implementation!!.registerCount != 3 ||
         AccessFlags.STATIC.isSet(accessFlags))
         throw PatchException("Messenger controls: unsent_indicator hook no longer reads the row's text from its list")
+    return false
 }
 
 internal fun MutableMethod.injectUnsentIndicator() {
-    validateUnsentIndicator()
+    // The block is in already, put there by the other control sharing this getter, and it serves both.
+    if (unsentIndicatorRouted() != null) return
+    val cql = validateUnsentIndicator()
     val code = implementation!!.instructions.toList()
     val returnIndex = code.indexOfLast { it.opcode == Opcode.RETURN_OBJECT }
+    if (cql) {
+        // The row's ids, time, sender and type don't fit in the getter's four registers, so the class's helper
+        // (unsentRowHelper) reads them. Nothing is read when Keep unsent messages is off.
+        addInstructionsWithLabels(returnIndex, """
+            invoke-static {}, $SETTINGS->watchesUnsentRows()Z
+            move-result v1
+            if-eqz v1, :keep_text
+            invoke-static {p0, v0, p1}, $definingClass->$UNSENT_ROW_HELPER(${definingClass}Ljava/lang/String;I)Ljava/lang/String;
+            move-result-object v0
+        """.trimIndent(), ExternalLabel("keep_text", getInstruction(returnIndex)))
+        return
+    }
     addInstructions(returnIndex, """
         invoke-virtual {p0, p1}, $definingClass->$messageIdGetterName(I)Ljava/lang/String;
         move-result-object p1
@@ -1466,9 +1711,65 @@ internal fun MutableMethod.injectUnsentIndicator() {
     """.trimIndent())
 }
 
+internal const val UNSENT_ROW_HELPER = "hushUnsentRowText"
+
+/**
+ * The static helper an encrypted chat's text hook calls with the row, its text and its index. It reads the row's ids,
+ * time, sender, content type and subtype and asks the extension what to show. An unsent message's row comes back with
+ * no text, or, on 587, is hidden behind a "deleted a message" row with the same time and sender, so those come along to
+ * find the words it had.
+ */
+internal fun unsentRowHelper(row: String): MutableMethod {
+    val parameters = listOf(row, "Ljava/lang/String;", "I").map { ImmutableMethodParameter(it, null, null) }
+    // v0 to v8 hold the extension's arguments in order. p0 is the row, p1 its text, p2 its index.
+    return MutableMethod(ImmutableMethod(row, UNSENT_ROW_HELPER, parameters, "Ljava/lang/String;",
+        AccessFlags.PUBLIC.value or AccessFlags.STATIC.value, null, null, ImmutableMethodImplementation(12, emptyList(), null, null)))
+        .apply {
+            addInstructions(0, """
+                move-object v0, p1
+                invoke-virtual {p0, p2}, $row->$messageIdGetterName(I)Ljava/lang/String;
+                move-result-object v1
+                invoke-virtual {p0, p2}, $row->$messageOtidGetterName(I)Ljava/lang/String;
+                move-result-object v2
+                invoke-virtual {p0, p2}, $row->$messageTimestampGetterName(I)J
+                move-result-wide v3
+                invoke-virtual {p0, p2}, $row->$messageSenderGetterName(I)J
+                move-result-wide v5
+                invoke-virtual {p0, p2}, $row->$messageContentTypeGetterName(I)I
+                move-result v7
+                invoke-virtual {p0, p2}, $row->$messageContentSubtypeGetterName(I)I
+                move-result v8
+                invoke-static/range {v0 .. v8}, $SETTINGS->labelKeptUnsentRow(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJII)Ljava/lang/String;
+                move-result-object v0
+                return-object v0
+            """.trimIndent())
+        }
+}
+
+/** Whether an encrypted chat's row class can take [unsentRowHelper]: it serves every getter the helper calls. */
+internal fun ClassDef.checkUnsentRowHelper() {
+    if (methods.any { it.name == UNSENT_ROW_HELPER }) throw PatchException("Messenger controls: $type already has $UNSENT_ROW_HELPER")
+    val wanted = listOf(messageIdGetterName to "Ljava/lang/String;", messageOtidGetterName to "Ljava/lang/String;",
+        messageTimestampGetterName to "J", messageSenderGetterName to "J", messageContentTypeGetterName to "I",
+        messageContentSubtypeGetterName to "I")
+    for ((name, ret) in wanted) {
+        if (methods.none { it.name == name && it.returnType == ret && it.parameterTypes == listOf("I") && !AccessFlags.STATIC.isSet(it.accessFlags) })
+            throw PatchException("Messenger controls: $type has no $name(I)$ret for the unsent text helper")
+    }
+}
+
+/** Adds [unsentRowHelper] to an encrypted chat's row class once [checkUnsentRowHelper] passed. */
+internal fun MutableClass.addUnsentRowHelper(helper: MutableMethod) {
+    checkUnsentRowHelper()
+    methods.add(helper)
+    directMethods.add(helper)
+}
+
 internal fun MutableMethod.validateDeltaUnsent() {
     if (returnType != "Z") throw PatchException("Messenger controls: delta_unsent hook must return boolean")
     if (parameterTypes != listOf("I")) throw PatchException("Messenger controls: delta_unsent hook must take one int param")
+    // An encrypted chat's row reads the flag from its result set into v0, with p0 and p1 in v2 and v3.
+    if (readsOneCqlColumn("getBoolean(II)Z", Opcode.MOVE_RESULT, Opcode.RETURN)) return
     val code = implementation!!.instructions.toList()
     if (code.size != 5) throw PatchException("Messenger controls: delta_unsent hook has ${code.size} instructions, expected 5")
     if (code[4].opcode != Opcode.RETURN) throw PatchException("Messenger controls: delta_unsent hook must end with return")
@@ -1493,49 +1794,80 @@ internal fun MutableMethod.injectDeltaUnsent() {
     """.trimIndent())
 }
 
-internal fun MutableMethod.validateStorySeen(): Int {
+/**
+ * Where the story mark-read handler's gate goes. Every build starts by zeroing a register its local seen update reads
+ * ([zero], v0 on arm64). 588's armv7 build then copies p0 and the card into low registers before the send, and its local
+ * update reads those copies, so the gate goes in after the last of them ([gate]). The jump from there to [cache] finds
+ * every register the update reads holding what the send would have left in it, and nothing before the gate calls out
+ * or branches, so the send is all the gate skips. [cards] are the registers that hold the card at [cache].
+ */
+internal class StorySeenShape(val gate: Int, val cache: Int, val zero: Int, val cards: Set<Int>)
+
+private val OBJECT_COPIES = setOf(Opcode.MOVE_OBJECT, Opcode.MOVE_OBJECT_FROM16, Opcode.MOVE_OBJECT_16)
+
+internal fun MutableMethod.validateStorySeen(): StorySeenShape {
     if (AccessFlags.STATIC.isSet(accessFlags) || returnType != "V" || parameterTypes != listOf(MONTAGE_CARD, "Z")) {
         throw PatchException("Messenger controls: the story mark-read handler is ${hookId()}, expected (MontageCard, boolean) void")
     }
     val code = implementation!!.instructions.toList()
     val zero = code.firstOrNull()
-    if (zero?.opcode != Opcode.CONST_4 || (zero as OneRegisterInstruction).registerA != 0 ||
-        (zero as NarrowLiteralInstruction).narrowLiteral != 0) {
-        throw PatchException("Messenger controls: the story mark-read handler no longer starts by zeroing v0")
+    if (zero?.opcode != Opcode.CONST_4 || (zero as NarrowLiteralInstruction).narrowLiteral != 0) {
+        throw PatchException("Messenger controls: the story mark-read handler no longer starts by zeroing a register")
     }
-    val card = implementation!!.registerCount - 2
+    val zeroed = (zero as OneRegisterInstruction).registerA
+    val card = parameterRegister(1)
+    fun copiesCard(i: Int) = i >= 0 && code[i].opcode in OBJECT_COPIES && (code[i] as TwoRegisterInstruction).registerB == card
+    val copies = code.indices.filter(::copiesCard).map { (code[it] as TwoRegisterInstruction).registerA }.toSet()
     val cache = code.indexOfFirst { insn ->
         insn.opcode == Opcode.INVOKE_STATIC && (insn as ReferenceInstruction).reference.toString() == IMMUTABLE_LIST_OF &&
-            (insn as FiveRegisterInstruction).registerCount == 1 && insn.registerC == card
+            (insn as FiveRegisterInstruction).registerCount == 1 && insn.registerC in copies + card
     }
     val targets = jumpTargets()
     if (cache <= 1 || cache !in targets) {
         throw PatchException("Messenger controls: the story mark-read handler's local seen update isn't where the send ends")
     }
-    // The gate goes in at index 1, and a jump back there would send the seen state past it.
-    if (1 in targets) throw PatchException("Messenger controls: the story mark-read handler jumps back to its start")
-    val send = code.subList(1, cache)
+    // Every register the local update reads has one definition reaching it, a parameter's own or one the gate follows.
+    val flow = ReadFlow(this)
+    val reaching = (0 until implementation!!.registerCount).filter { !flow.deadAt(cache, it) }.associateWith { flow.definitionsAt(cache, it) }
+    if (reaching.values.any { it.size != 1 }) {
+        throw PatchException("Messenger controls: the story mark-read handler's local seen update reads what the send sets")
+    }
+    val gate = (reaching.values.map { it.single() } + 0).max() + 1
+    val cards = reaching.filter { (register, defs) -> if (register == card) defs == setOf(-1) else copiesCard(defs.single()) }.keys +
+        listOf(card).filter { flow.definitionsAt(cache, it) == setOf(-1) }
+    if ((code[cache] as FiveRegisterInstruction).registerC !in cards) {
+        throw PatchException("Messenger controls: the story mark-read handler's local seen update isn't handed the card")
+    }
+    // A jump back into the copies would send the seen state past the gate.
+    if ((1..gate).any { it in targets }) throw PatchException("Messenger controls: the story mark-read handler jumps back to its start")
+    val passed = (parameterRegister(0)..parameterRegister(2)).toSet() + zeroed
+    if (code.subList(1, gate).any { insn -> insn is OffsetInstruction || (insn as? ReferenceInstruction)?.reference is DexMethodReference ||
+            passed.any { insn.readWrites(it) } }) {
+        throw PatchException("Messenger controls: the story mark-read handler calls out before its send")
+    }
+    val send = code.subList(gate, cache)
     val exits = setOf(Opcode.RETURN_VOID, Opcode.RETURN, Opcode.RETURN_WIDE, Opcode.RETURN_OBJECT, Opcode.THROW)
     if (send.any { it.opcode in exits } ||
         send.none { ((it as? ReferenceInstruction)?.reference as? StringReference)?.string == STORY_MARK_READ_TAG }) {
         throw PatchException("Messenger controls: the story mark-read handler's send no longer matches the tested build")
     }
-    return cache
+    return StorySeenShape(gate, cache, zeroed, cards)
 }
 
 /**
  * The gate hands the handler, the card and its flag to the extension, which keeps them for the Mark as seen button
- * (#169) and says whether to skip the send. A tap replays this same handler, which the gate then lets through.
+ * (#169) and says whether to skip the send. A tap replays this same handler, which the gate then lets through. The
+ * answer goes in the zeroed register, which a no leaves at the 0 the rest of the handler expects, and a yes puts back.
  */
 internal fun MutableMethod.injectStorySeen() {
-    val cache = validateStorySeen()
-    addInstructionsWithLabels(1, """
+    val shape = validateStorySeen()
+    addInstructionsWithLabels(shape.gate, """
         invoke-static/range {p0 .. p2}, $SETTINGS->holdStorySeen(Ljava/lang/Object;Ljava/lang/Object;I)Z
-        move-result v0
-        if-eqz v0, :stock_behavior
-        const/4 v0, 0x0
+        move-result v${shape.zero}
+        if-eqz v${shape.zero}, :stock_behavior
+        const/4 v${shape.zero}, 0x0
         goto/16 :local_seen
-    """.trimIndent(), ExternalLabel("stock_behavior", getInstruction(1)), ExternalLabel("local_seen", getInstruction(cache)))
+    """.trimIndent(), ExternalLabel("stock_behavior", getInstruction(shape.gate)), ExternalLabel("local_seen", getInstruction(shape.cache)))
 }
 
 internal const val STORY_EYE = "Lapp/hushmessenger/extension/StoryEye;"
@@ -1573,15 +1905,18 @@ private fun Method.locals() = implementation!!.registerCount -
 
 /** The handler's local update ends by handing the card itself to the read set; nothing else there takes the card. */
 internal fun MutableMethod.storyReadSetAdd(): DexMethodReference {
-    val cache = validateStorySeen()
-    val card = implementation!!.registerCount - 2
-    val calls = implementation!!.instructions.drop(cache).filter { insn ->
-        val call = (insn as? ReferenceInstruction)?.reference as? DexMethodReference
-        insn.opcode == Opcode.INVOKE_VIRTUAL && call != null && call.returnType == "V" &&
+    val shape = validateStorySeen()
+    val code = implementation!!.instructions.toList()
+    val calls = (shape.cache until code.size).filter { i ->
+        val call = (code[i] as? ReferenceInstruction)?.reference as? DexMethodReference
+        code[i].opcode == Opcode.INVOKE_VIRTUAL && call != null && call.returnType == "V" &&
             call.parameterTypes.firstOrNull()?.toString() == MONTAGE_CARD
     }
-    val add = calls.singleOrNull() as? FiveRegisterInstruction
-    if (add == null || add.registerCount < 2 || add.registerD != card) {
+    val at = calls.singleOrNull()
+    val add = at?.let { code[it] } as? FiveRegisterInstruction
+    // The card's register still holds the card when the read set gets it.
+    if (at == null || add == null || add.registerCount < 2 || add.registerD !in shape.cards ||
+        code.subList(shape.cache, at).any { it.readWrites(add.registerD) }) {
         throw PatchException("Messenger controls: the story mark-read handler no longer hands the card to one read set")
     }
     return (add as ReferenceInstruction).reference as DexMethodReference

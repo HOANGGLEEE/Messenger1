@@ -262,6 +262,49 @@ final class Chats {
     }
 
     /**
+     * passkey_login: the availability question of every credential provider in the build, an instance isAvailableOnDevice()Z
+     * with code behind it on a class that also declares onGetCredential. Taken only while Play services' provider is one
+     * of them, those providers share one interface and no other class in the build implements it. Mirrors PasskeyLogin.kt.
+     */
+    static List<Method> passkeyLogin(List<ClassDef> classes) {
+        var providers = new ArrayList<ClassDef>();
+        for (var cls : classes) {
+            boolean gets = false;
+            boolean asks = false;
+            for (var method : cls.getMethods()) {
+                if ("onGetCredential".equals(method.getName())) gets = true;
+                if (passkeyAvailability(method)) asks = true;
+            }
+            if (gets && asks) providers.add(cls);
+        }
+        boolean playServices = false;
+        for (var cls : providers) {
+            if ("Landroidx/credentials/playservices/CredentialProviderPlayServicesImpl;".equals(cls.getType())) playServices = true;
+        }
+        if (!playServices) return List.of();
+        Set<String> shared = null;
+        var covered = new HashSet<String>();
+        for (var cls : providers) {
+            var interfaces = new HashSet<String>(cls.getInterfaces());
+            if (shared == null) shared = interfaces;
+            else shared.retainAll(interfaces);
+            covered.add(cls.getType());
+        }
+        if (shared == null || shared.size() != 1) return List.of();
+        var only = shared.iterator().next();
+        for (var cls : classes) if (cls.getInterfaces().contains(only) && !covered.contains(cls.getType())) return List.of();
+        var checks = new ArrayList<Method>();
+        for (var cls : providers) for (var method : cls.getMethods()) if (passkeyAvailability(method)) checks.add(method);
+        return checks;
+    }
+
+    static boolean passkeyAvailability(Method method) {
+        return "isAvailableOnDevice".equals(method.getName()) && "Z".equals(method.getReturnType()) &&
+            method.getParameterTypes().isEmpty() && !AccessFlags.STATIC.isSet(method.getAccessFlags()) &&
+            method.getImplementation() != null;
+    }
+
+    /**
      * nearby_scans: the foreground location controller's one static (Context, FbUserSession, controller, J)V that names
      * the task it queues, and the app's one reader of WifiManager.getScanResults. Both are taken only while the app's
      * single WifiManager.startScan sits in the class that scheduler instantiates, its single BluetoothLeScanner.startScan
@@ -437,8 +480,9 @@ final class Chats {
     }
 
     static final String CHAT_PREVIEW_FRAGMENT = "Lcom/facebook/messaging/threadlist/threaditemmenu/preview/InboxThreadPreviewDialogFragment;";
-    static final long CHAT_PREVIEW_FLAG = 0x1010536000042fdL;
-    static final long CHAT_PREVIEW_ENCRYPTED_FLAG = 0x101055e00004588L;
+    static final long CHAT_PREVIEW_FLAG = 0x10105370000448dL;
+    static final long CHAT_PREVIEW_ENCRYPTED_FLAG = 0x10105610000473bL;
+    static final Set<Long> CHAT_PREVIEW_COLD_FLAGS = Set.of(0x2101053700044490L, 0x2101053700084493L);
 
     static boolean buildsChatPreview(Method method) {
         for (var i : instructions(method))
@@ -453,10 +497,11 @@ final class Chats {
     }
 
     /**
-     * One reader's flag reads have the tested shape: each const-wide of the preview or encrypted-chat flag goes, after
+     * One reader's flag reads have the tested shape: each const-wide of the preview, encrypted-chat or cold-start flags goes, after
      * an optional check-cast to the check's interface, into a boolean (…J) check taking the pair last, invoke-static or
      * (after the cast) invoke-interface on the cast register, then move-result, with nothing jumping into the read. The
-     * preview flag is read exactly once. Returns the encrypted-chat reads, or -1 for any other shape.
+     * preview flag is loaded exactly once, and a later check of a pair still holding its flag (chatPreviewAskedAgain) has a
+     * load's read shape too. Returns the encrypted-chat reads, or -1 for any other shape.
      */
     static int chatPreviewReads(Method method) {
         var code = instructions(method);
@@ -465,7 +510,7 @@ final class Chats {
         for (int at = 0; at < code.size(); at++) {
             if (code.get(at).getOpcode() != Opcode.CONST_WIDE) continue;
             long flag = ((WideLiteralInstruction) code.get(at)).getWideLiteral();
-            if (flag != CHAT_PREVIEW_FLAG && flag != CHAT_PREVIEW_ENCRYPTED_FLAG) continue;
+            if (flag != CHAT_PREVIEW_FLAG && flag != CHAT_PREVIEW_ENCRYPTED_FLAG && !CHAT_PREVIEW_COLD_FLAGS.contains(flag)) continue;
             int pair = register(code.get(at));
             boolean cast = at + 1 < code.size() && code.get(at + 1).getOpcode() == Opcode.CHECK_CAST;
             int callAt = cast ? at + 2 : at + 1;
@@ -482,9 +527,102 @@ final class Chats {
                 code.get(callAt + 1).getOpcode() != Opcode.MOVE_RESULT)
                 return -1;
             for (int i = at + 1; i <= callAt + 1; i++) if (targets.contains(i)) return -1;
-            if (flag == CHAT_PREVIEW_FLAG) previews++; else encrypted++;
+            if (chatPreviewAskedAgain(method, code, at, pair, callAt, targets) < 0) return -1;
+            if (flag == CHAT_PREVIEW_FLAG) previews++; else if (flag == CHAT_PREVIEW_ENCRYPTED_FLAG) encrypted++;
         }
         return previews == 1 ? encrypted : -1;
+    }
+
+    /**
+     * ChatPreview.kt's askedAgain: the boolean (…J) checks of the pair the load at [at] filled, past its own check at
+     * [call], wherever the pair still holds it on every way in (chatPreviewPairHolds). Returns how many, or -1 when one
+     * isn't invoke-static or a cast's invoke-interface, its answer isn't moved straight into a register, or something
+     * jumps onto that move or the instruction after it.
+     */
+    static int chatPreviewAskedAgain(Method method, List<Instruction> code, int at, int pair, int call, Set<Integer> targets) {
+        var holds = chatPreviewPairHolds(method, code, at, pair);
+        int found = 0;
+        for (int i = 0; i < code.size(); i++) {
+            if (i == call || !holds[i]) continue;
+            var insn = code.get(i);
+            if (!(insn instanceof ReferenceInstruction ri) || !(ri.getReference() instanceof MethodReference check)) continue;
+            List<Integer> args;
+            if (insn instanceof FiveRegisterInstruction five) {
+                args = List.of(five.getRegisterC(), five.getRegisterD(), five.getRegisterE(), five.getRegisterF(), five.getRegisterG()).subList(0, five.getRegisterCount());
+            } else if (insn instanceof RegisterRangeInstruction range) {
+                args = new ArrayList<>();
+                for (int r = 0; r < range.getRegisterCount(); r++) args.add(range.getStartRegister() + r);
+            } else continue;
+            var params = check.getParameterTypes();
+            if (args.size() < 2 || !args.subList(args.size() - 2, args.size()).equals(List.of(pair, pair + 1)) ||
+                !"Z".equals(check.getReturnType()) || params.isEmpty() || !"J".equals(params.get(params.size() - 1).toString())) continue;
+            var cast = code.get(i - 1).getOpcode() == Opcode.CHECK_CAST ? code.get(i - 1) : null;
+            boolean form = insn.getOpcode() == Opcode.INVOKE_STATIC || insn.getOpcode() == Opcode.INVOKE_INTERFACE && cast != null &&
+                args.get(0) == register(cast) && ((ReferenceInstruction) cast).getReference().toString().equals(check.getDefiningClass());
+            if (!form || i + 1 >= code.size() || code.get(i + 1).getOpcode() != Opcode.MOVE_RESULT ||
+                targets.contains(i + 1) || targets.contains(i + 2)) return -1;
+            found++;
+        }
+        return found;
+    }
+
+    /**
+     * ChatPreview.kt's chatPreviewPairHolds: which instructions see the pair holding what the load at [at] put there on
+     * every way in (falling through, a branch, a switch case, or a catch handler, which sees what each instruction of
+     * its try block saw). Loops count, and the method's own entry never holds it.
+     */
+    static boolean[] chatPreviewPairHolds(Method method, List<Instruction> code, int at, int pair) {
+        int n = code.size();
+        var addresses = new int[n + 1];
+        var indexAt = new HashMap<Integer, Integer>();
+        for (int k = 0; k < n; k++) { indexAt.put(addresses[k], k); addresses[k + 1] = addresses[k] + code.get(k).getCodeUnits(); }
+        var from = new ArrayList<List<Integer>>();
+        var caught = new ArrayList<List<Integer>>();
+        for (int k = 0; k < n; k++) { from.add(new ArrayList<>()); caught.add(new ArrayList<>()); }
+        for (int k = 0; k < n; k++) {
+            var insn = code.get(k);
+            if (insn.getOpcode().format.isPayloadFormat) continue;
+            if (k + 1 < n && insn.getOpcode().canContinue()) from.get(k + 1).add(k);
+            if (!(insn instanceof OffsetInstruction jump) || insn.getOpcode() == Opcode.FILL_ARRAY_DATA) continue;
+            Integer landing = indexAt.get(addresses[k] + jump.getCodeOffset());
+            if (insn.getOpcode() == Opcode.PACKED_SWITCH || insn.getOpcode() == Opcode.SPARSE_SWITCH) {
+                // Case offsets count from the switch instruction, not from its payload.
+                if (landing != null && code.get(landing) instanceof SwitchPayload payload)
+                    for (var e : payload.getSwitchElements()) {
+                        Integer target = indexAt.get(addresses[k] + e.getOffset());
+                        if (target != null) from.get(target).add(k);
+                    }
+            } else if (landing != null) from.get(landing).add(k);
+        }
+        if (method.getImplementation() != null) for (var block : method.getImplementation().getTryBlocks()) {
+            int start = block.getStartCodeAddress(), end = start + block.getCodeUnitCount();
+            for (var handler : block.getExceptionHandlers()) {
+                Integer handlerAt = indexAt.get(handler.getHandlerCodeAddress());
+                if (handlerAt == null) continue;
+                for (int k = 0; k < n; k++) if (addresses[k] >= start && addresses[k] < end) caught.get(handlerAt).add(k);
+            }
+        }
+        var holds = new boolean[n];
+        for (int k = 1; k < n; k++) holds[k] = true;
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (int k = 1; k < n; k++) {
+                if (!holds[k]) continue;
+                boolean keep = true;
+                for (int p : from.get(k)) if (!chatPreviewPairHeldAfter(code, holds, at, pair, p)) keep = false;
+                for (int p : caught.get(k)) if (!holds[p] || !chatPreviewPairHeldAfter(code, holds, at, pair, p)) keep = false;
+                if (keep) continue;
+                holds[k] = false;
+                changed = true;
+            }
+        }
+        return holds;
+    }
+
+    /** Whether the pair still holds the load's flag after instruction [k]: [k] is the load, or it held before and [k] writes neither half. */
+    static boolean chatPreviewPairHeldAfter(List<Instruction> code, boolean[] holds, int at, int pair, int k) {
+        return k == at || holds[k] && !writes(code.get(k), pair) && !writes(code.get(k), pair + 1);
     }
 
     /**
@@ -520,6 +658,147 @@ final class Chats {
             if (seen.add(hookId(reader))) found.add(reader);
         }
         return encrypted > 0 ? found : List.of();
+    }
+
+    static final long CHAT_BAR_MENU_FLAG = 0x10104dc000740e7L;
+    static final long CHAT_BAR_GALLERY_FLAG = 0x10104dc000f40e8L;
+    static final long CHAT_BAR_VOICE_FLAG = 0x10104dc001440ebL;
+    static final Set<Long> CHAT_BAR_MENU_FLAGS = Set.of(CHAT_BAR_MENU_FLAG, CHAT_BAR_GALLERY_FLAG, CHAT_BAR_VOICE_FLAG);
+    static final Set<String> CHAT_BAR_MENU_NOTICES = Set.of("upload_video_interstitial", "upload_audio_interstitial");
+
+    static boolean readsChatBarMenuFlag(Method method) {
+        for (var i : instructions(method))
+            if (i.getOpcode() == Opcode.CONST_WIDE && CHAT_BAR_MENU_FLAGS.contains(((WideLiteralInstruction) i).getWideLiteral())) return true;
+        return false;
+    }
+
+    /**
+     * One reader's reads of the chat bar's + menu flags, in order, or null for any other shape: each const-wide of the
+     * test's, the gallery's or the mic's flag goes through a check-cast into an invoke-interface on the cast register of
+     * the cast type's boolean (…J) check taking the pair last, then move-result, with nothing jumping into the read or
+     * onto the instruction after it. Mirrors ChatBarPlus.kt's chatBarMenuSites.
+     */
+    static List<Long> chatBarMenuReads(Method method) {
+        var code = instructions(method);
+        var targets = mediaTargets(method);
+        var flags = new ArrayList<Long>();
+        for (int at = 0; at < code.size(); at++) {
+            if (code.get(at).getOpcode() != Opcode.CONST_WIDE) continue;
+            long flag = ((WideLiteralInstruction) code.get(at)).getWideLiteral();
+            if (!CHAT_BAR_MENU_FLAGS.contains(flag)) continue;
+            int pair = register(code.get(at));
+            if (at + 4 >= code.size() || code.get(at + 1).getOpcode() != Opcode.CHECK_CAST ||
+                !(code.get(at + 2) instanceof FiveRegisterInstruction call) || call.getOpcode() != Opcode.INVOKE_INTERFACE ||
+                !(((ReferenceInstruction) call).getReference() instanceof MethodReference check)) return null;
+            var args = List.of(call.getRegisterC(), call.getRegisterD(), call.getRegisterE(), call.getRegisterF(), call.getRegisterG()).subList(0, call.getRegisterCount());
+            var params = check.getParameterTypes();
+            if (args.size() < 3 || args.get(0) != register(code.get(at + 1)) ||
+                !((ReferenceInstruction) code.get(at + 1)).getReference().toString().equals(check.getDefiningClass()) ||
+                !"Z".equals(check.getReturnType()) || params.isEmpty() || !"J".equals(params.get(params.size() - 1).toString()) ||
+                !args.subList(args.size() - 2, args.size()).equals(List.of(pair, pair + 1)) || code.get(at + 3).getOpcode() != Opcode.MOVE_RESULT)
+                return null;
+            for (int i = at + 1; i <= at + 4; i++) if (targets.contains(i)) return null;
+            flags.add(flag);
+        }
+        return flags.isEmpty() ? null : flags;
+    }
+
+    static boolean loadsEveryChatBarNotice(Method method) {
+        var strings = new HashSet<String>();
+        for (var i : instructions(method))
+            if (i instanceof ReferenceInstruction r && r.getReference() instanceof StringReference s) strings.add(s.getString());
+        return strings.containsAll(CHAT_BAR_MENU_NOTICES);
+    }
+
+    /**
+     * chat_bar_plus_menu: every method that reads the test's, the gallery's or the mic's flag, when every read passes
+     * chatBarMenuReads, the one reader that loads both upload notices reads the gallery and mic flags once each and never
+     * the test's, and the test's flag is read once, alone, in a method that reader calls. Mirrors ChatBarPlus.kt.
+     */
+    static List<Method> chatBarPlusMenu(List<ClassDef> classes) {
+        var readers = new ArrayList<Method>();
+        var seen = new HashSet<String>();
+        for (var cls : classes) for (var method : cls.getMethods())
+            if (readsChatBarMenuFlag(method) && seen.add(hookId(method))) readers.add(method);
+        var reads = new ArrayList<List<Long>>();
+        for (var reader : readers) {
+            var flags = chatBarMenuReads(reader);
+            if (flags == null) return List.of();
+            reads.add(flags);
+        }
+        int builder = -1, test = -1;
+        for (int i = 0; i < readers.size(); i++) {
+            if (loadsEveryChatBarNotice(readers.get(i))) { if (builder >= 0) return List.of(); builder = i; }
+            if (reads.get(i).contains(CHAT_BAR_MENU_FLAG)) { if (test >= 0) return List.of(); test = i; }
+        }
+        if (builder < 0 || test < 0) return List.of();
+        var built = reads.get(builder);
+        if (Collections.frequency(built, CHAT_BAR_GALLERY_FLAG) != 1 || Collections.frequency(built, CHAT_BAR_VOICE_FLAG) != 1 ||
+            built.contains(CHAT_BAR_MENU_FLAG) || !reads.get(test).equals(List.of(CHAT_BAR_MENU_FLAG))) return List.of();
+        String testId = hookId(readers.get(test));
+        for (var i : instructions(readers.get(builder)))
+            if (i instanceof ReferenceInstruction r && r.getReference().toString().equals(testId)) return readers;
+        return List.of();
+    }
+
+    static final long INBOX_TYPING_FLAG = 0x010100eb000013b5L;
+    static final String INBOX_TYPING_CONFIG = "Lcom/facebook/mobileconfig/factory/MobileConfigUnsafeContext;";
+
+    /** Where one method loads the inbox-typing flag. */
+    static List<Integer> inboxTypingLoads(List<Instruction> code) {
+        var loads = new ArrayList<Integer>();
+        for (int at = 0; at < code.size(); at++)
+            if (code.get(at).getOpcode() == Opcode.CONST_WIDE && ((WideLiteralInstruction) code.get(at)).getWideLiteral() == INBOX_TYPING_FLAG) loads.add(at);
+        return loads;
+    }
+
+    /**
+     * How many of one method's flag loads the switch can answer: the pair loaded, nothing but a move or a cast before
+     * the config interface's (long) check taking it last, the answer straight into a register, and an if-eqz or if-nez
+     * on it right after, with nothing landing on that branch. Mirrors InboxTyping.kt.
+     */
+    static int inboxTypingSites(Method method) {
+        var code = instructions(method);
+        var targets = mediaTargets(method);
+        int sites = 0;
+        for (int at : inboxTypingLoads(code)) {
+            int pair = register(code.get(at));
+            int read = -1;
+            for (int i = at + 1; i <= at + 3 && i < code.size(); i++) if (code.get(i).getOpcode() == Opcode.INVOKE_INTERFACE) { read = i; break; }
+            if (read < 0) continue;
+            boolean steps = true;
+            for (int between = at + 1; between < read; between++) {
+                var step = code.get(between);
+                if (step.getOpcode() != Opcode.MOVE_OBJECT && step.getOpcode() != Opcode.MOVE_OBJECT_FROM16 && step.getOpcode() != Opcode.CHECK_CAST) steps = false;
+                else if (register(step) == pair || register(step) == pair + 1) steps = false;
+            }
+            if (!steps || read + 2 >= code.size() || !(code.get(read) instanceof FiveRegisterInstruction call) ||
+                !(((ReferenceInstruction) call).getReference() instanceof MethodReference check)) continue;
+            var args = List.of(call.getRegisterC(), call.getRegisterD(), call.getRegisterE(), call.getRegisterF(), call.getRegisterG()).subList(0, call.getRegisterCount());
+            var params = check.getParameterTypes();
+            if (!INBOX_TYPING_CONFIG.equals(check.getDefiningClass()) || !"Z".equals(check.getReturnType()) || params.size() != 1 ||
+                !"J".equals(params.get(0).toString()) || args.size() != 3 || args.get(1) != pair || args.get(2) != pair + 1) continue;
+            if (code.get(read + 1).getOpcode() != Opcode.MOVE_RESULT) continue;
+            int answer = register(code.get(read + 1));
+            var branch = code.get(read + 2).getOpcode();
+            if (branch != Opcode.IF_EQZ && branch != Opcode.IF_NEZ || register(code.get(read + 2)) != answer) continue;
+            if (targets.contains(read + 2)) continue;
+            sites++;
+        }
+        return sites;
+    }
+
+    /**
+     * inbox_typing: every method that loads the flag, taken only while the switch can answer every load each of them
+     * makes. One load left alone would turn on part of the feature without the rest. Mirrors InboxTyping.kt.
+     */
+    static List<Method> inboxTyping(List<ClassDef> classes) {
+        var readers = new ArrayList<Method>();
+        for (var cls : classes) for (var method : cls.getMethods())
+            if (!inboxTypingLoads(instructions(method)).isEmpty()) readers.add(method);
+        if (readers.isEmpty()) return List.of();
+        for (var reader : readers) if (inboxTypingSites(reader) != inboxTypingLoads(instructions(reader)).size()) return List.of();
+        return readers;
     }
 
     static final String PREVIEW_TAP_TAG = "InboxThreadPreviewDialogFragment.preview_tap";
@@ -613,7 +892,7 @@ final class Chats {
     }
 
     static final String FB_FRAGMENT_ACTIVITY = "Lcom/facebook/base/activity/FbFragmentActivity;";
-    static final long LANDSCAPE_FLAG = 0x8105e800002b9eL;
+    static final long LANDSCAPE_FLAG = 0x8105df00002bb0L;
     static final String MEDIA_ORIENTATION_OPTION = "allowOrientationChanges";
 
     /**
@@ -1144,5 +1423,301 @@ final class Chats {
             if ("Landroid/content/pm/PackageManager;->setComponentEnabledSetting(Landroid/content/ComponentName;II)V".equals(ref(i)))
                 return List.of(site);
         return List.of();
+    }
+
+    // select_all_state, select_all_bar and select_all_click: Select all chats. Mirrors SelectAllChats.kt.
+    static final String SELECT_ALL_CONFIG = "Lcom/facebook/messaging/threadlist/multiselect/broadcast/MultiSelectBroadcastReceiver$BulkActionsConfig;";
+    static final String SELECT_ALL_SET = "Lcom/google/common/collect/ImmutableSet;";
+    static final String SELECT_ALL_SUMMARY = "Lcom/facebook/messaging/model/threads/ThreadSummary;";
+    static final String SELECT_ALL_KEY = "Lcom/facebook/messaging/model/threadkey/ThreadKey;";
+    static final String SELECT_ALL_SESSION = "Lcom/facebook/auth/usersession/FbUserSession;";
+    static final String SELECT_ALL_CONTEXT = "Landroid/content/Context;";
+    static final String SELECT_ALL_STRING = "Ljava/lang/String;";
+    static final String SELECT_ALL_ARCHIVE = "BulkArchiveThreadsButton";
+
+    static String selectAllString(Instruction i) {
+        return i instanceof ReferenceInstruction r && r.getReference() instanceof StringReference s ? s.getString() : null;
+    }
+
+    static FieldReference selectAllField(Instruction i) {
+        return i instanceof ReferenceInstruction r && r.getReference() instanceof FieldReference f ? f : null;
+    }
+
+    static MethodReference selectAllCall(Instruction i) {
+        return i instanceof ReferenceInstruction r && r.getReference() instanceof MethodReference m ? m : null;
+    }
+
+    static List<String> selectAllParams(MethodReference m) {
+        return m.getParameterTypes().stream().map(Object::toString).toList();
+    }
+
+    static String selectAllId(MethodReference m) {
+        return m.getDefiningClass() + "->" + m.getName() + "(" + String.join("", selectAllParams(m)) + ")" + m.getReturnType();
+    }
+
+    static String selectAllId(FieldReference f) {
+        return f.getDefiningClass() + "->" + f.getName() + ":" + f.getType();
+    }
+
+    static boolean selectAllWrites(Instruction i, int register) {
+        return i.getOpcode().setsRegister() && i instanceof OneRegisterInstruction o &&
+            (o.getRegisterA() == register || (i.getOpcode().setsWideRegister() && o.getRegisterA() + 1 == register));
+    }
+
+    /** The broadcast's state field and its key call, as SelectAllChats.kt's selectAllStateSite reads them, or null. */
+    record SelectAllState(String state, String stateType, String mode, String key) {}
+
+    static SelectAllState selectAllState(Method m) {
+        if (AccessFlags.STATIC.isSet(m.getAccessFlags()) || !"V".equals(m.getReturnType()) || m.getImplementation() == null) return null;
+        if (!m.getParameterTypes().stream().map(Object::toString).toList().equals(List.of(IMMUTABLE_LIST))) return null;
+        var code = instructions(m);
+        var strings = new HashSet<String>();
+        for (var i : code) { var s = selectAllString(i); if (s != null) strings.add(s); }
+        if (!strings.contains("INBOX_MULTI_SELECT_THREAD_SELECTED") || !strings.contains("multi_select_bulk_actions_config")) return null;
+        int owner = parameterRegister(m, 0), threads = parameterRegister(m, 1);
+        if (owner == 0 || owner > 15 || threads > 15) return null;
+        var reads = new ArrayList<Integer>();
+        for (int i = 0; i + 1 < code.size(); i++) {
+            var field = selectAllField(code.get(i));
+            var flag = code.get(i + 1);
+            if (code.get(i).getOpcode() != Opcode.IGET_OBJECT || field == null || !field.getDefiningClass().equals(m.getDefiningClass()) ||
+                !field.getType().startsWith("L") || ((TwoRegisterInstruction) code.get(i)).getRegisterB() != owner) continue;
+            var flagField = selectAllField(flag);
+            if (flag.getOpcode() != Opcode.IGET_BOOLEAN || flagField == null || !flagField.getDefiningClass().equals(field.getType()) ||
+                ((TwoRegisterInstruction) flag).getRegisterB() != ((TwoRegisterInstruction) code.get(i)).getRegisterA()) continue;
+            reads.add(i);
+        }
+        if (reads.size() != 1) return null;
+        int read = reads.get(0);
+        var state = selectAllField(code.get(read));
+        var mode = selectAllField(code.get(read + 1));
+        var picks = new ArrayList<Integer>();
+        for (int i = 0; i < code.size(); i++) {
+            var call = selectAllCall(code.get(i));
+            if (code.get(i).getOpcode() == Opcode.INVOKE_VIRTUAL && call != null && call.getDefiningClass().equals(state.getType()) &&
+                call.getParameterTypes().isEmpty() && SELECT_ALL_SET.equals(call.getReturnType())) picks.add(i);
+        }
+        if (picks.size() != 1) return null;
+        int picked = picks.get(0), at = picked + 2;
+        if (at + 2 > code.size() - 1 || code.get(picked + 1).getOpcode() != Opcode.MOVE_RESULT_OBJECT) return null;
+        int set = ((OneRegisterInstruction) code.get(picked + 1)).getRegisterA();
+        if (code.get(at).getOpcode() != Opcode.CONST_4) return null;
+        int scratch = ((OneRegisterInstruction) code.get(at)).getRegisterA();
+        if (scratch == 0 || scratch > 15 || scratch == owner || scratch == threads || scratch == set) return null;
+        var next = code.get(at + 1);
+        if (next.getOpcode() != Opcode.INVOKE_VIRTUAL && next.getOpcode() != Opcode.INVOKE_INTERFACE) return null;
+        if (bubbleArgs(next).contains(0) || code.get(at + 2).getOpcode() != Opcode.MOVE_RESULT ||
+            ((OneRegisterInstruction) code.get(at + 2)).getRegisterA() != 0) return null;
+        if (mediaTargets(m).contains(at)) return null;
+        for (int i = 0; i < at; i++) if (selectAllWrites(code.get(i), owner) || selectAllWrites(code.get(i), threads)) return null;
+        var keys = new LinkedHashSet<String>();
+        for (var i : code) {
+            var call = selectAllCall(i);
+            if (i.getOpcode() == Opcode.INVOKE_STATIC && call != null && selectAllParams(call).equals(List.of(SELECT_ALL_SUMMARY)) &&
+                SELECT_ALL_KEY.equals(call.getReturnType())) keys.add(selectAllId(call));
+        }
+        if (keys.size() != 1) return null;
+        return new SelectAllState(selectAllId(state), state.getType(), mode.getName(), keys.iterator().next());
+    }
+
+    /** The bar's button list as SelectAllChats.kt's selectAllBarSite reads it: the Archive button's recipe, or null. */
+    record SelectAllBar(String labelSetter, String model, String iconType) {}
+
+    static SelectAllBar selectAllBar(Method m) {
+        if (AccessFlags.STATIC.isSet(m.getAccessFlags()) || !"Ljava/util/List;".equals(m.getReturnType()) ||
+            !m.getParameterTypes().isEmpty() || m.getImplementation() == null) return null;
+        var code = instructions(m);
+        int owner = parameterRegister(m, 0);
+        if (owner > 15) return null;
+        var returns = new ArrayList<Integer>();
+        for (int i = 0; i < code.size(); i++) if (code.get(i).getOpcode() == Opcode.RETURN_OBJECT) returns.add(i);
+        if (returns.size() != 1) return null;
+        int at = returns.get(0), list = ((OneRegisterInstruction) code.get(at)).getRegisterA();
+        var made = new ArrayList<Instruction>();
+        for (var i : code) if (i.getOpcode() == Opcode.NEW_INSTANCE && "Ljava/util/ArrayList;".equals(typeOf(i))) made.add(i);
+        if (made.size() != 1 || ((OneRegisterInstruction) made.get(0)).getRegisterA() != list) return null;
+        if (mediaTargets(m).contains(at)) return null;
+        int address = 0;
+        for (int i = 0; i < at; i++) address += code.get(i).getCodeUnits();
+        for (var block : m.getImplementation().getTryBlocks())
+            if (address >= block.getStartCodeAddress() && address < block.getStartCodeAddress() + block.getCodeUnitCount()) return null;
+        var names = new ArrayList<Integer>();
+        for (int i = 0; i < code.size(); i++)
+            if (code.get(i).getOpcode() == Opcode.CONST_STRING && SELECT_ALL_ARCHIVE.equals(selectAllString(code.get(i)))) names.add(i);
+        if (names.size() != 1) return null;
+        int k = names.get(0);
+        if (k < 8 || k + 1 > code.size() - 1) return null;
+        int name = ((OneRegisterInstruction) code.get(k)).getRegisterA();
+        var adder = selectAllCall(code.get(k + 1));
+        if (code.get(k + 1).getOpcode() != Opcode.INVOKE_STATIC || adder == null || !"V".equals(adder.getReturnType())) return null;
+        var adderParams = selectAllParams(adder);
+        if (adderParams.size() != 3 || !SELECT_ALL_STRING.equals(adderParams.get(1)) || !"Ljava/util/AbstractCollection;".equals(adderParams.get(2))) return null;
+        String model = adderParams.get(0);
+        var adderArgs = bubbleArgs(code.get(k + 1));
+        if (adderArgs.size() != 3 || adderArgs.get(1) != name || adderArgs.get(2) != list) return null;
+        int button = adderArgs.get(0);
+        var icon = selectAllCall(code.get(k - 1));
+        if (code.get(k - 1).getOpcode() != Opcode.INVOKE_STATIC || icon == null || !"V".equals(icon.getReturnType())) return null;
+        var iconParams = selectAllParams(icon);
+        if (iconParams.size() != 4 || !SELECT_ALL_CONTEXT.equals(iconParams.get(0)) || !SELECT_ALL_SESSION.equals(iconParams.get(1)) ||
+            !model.equals(iconParams.get(3))) return null;
+        String iconType = iconParams.get(2);
+        var iconArgs = bubbleArgs(code.get(k - 1));
+        if (iconArgs.size() != 4 || iconArgs.get(3) != button) return null;
+        int context = iconArgs.get(0), session = iconArgs.get(1);
+        var iconRead = code.get(k - 2);
+        var iconField = selectAllField(iconRead);
+        if (iconRead.getOpcode() != Opcode.SGET_OBJECT || iconField == null || !iconType.equals(iconField.getType()) ||
+            ((OneRegisterInstruction) iconRead).getRegisterA() != iconArgs.get(2)) return null;
+        var label = selectAllCall(code.get(k - 3));
+        if (code.get(k - 3).getOpcode() != Opcode.INVOKE_STATIC || label == null ||
+            !selectAllParams(label).equals(List.of(SELECT_ALL_CONTEXT, model, "I")) || !"V".equals(label.getReturnType())) return null;
+        var labelArgs = bubbleArgs(code.get(k - 3));
+        if (labelArgs.size() != 3 || labelArgs.get(0) != context || labelArgs.get(1) != button) return null;
+        var id = code.get(k - 4);
+        if (!(id instanceof NarrowLiteralInstruction) || ((OneRegisterInstruction) id).getRegisterA() != labelArgs.get(2)) return null;
+        if (code.get(k - 5).getOpcode() != Opcode.MOVE_RESULT_OBJECT || ((OneRegisterInstruction) code.get(k - 5)).getRegisterA() != button) return null;
+        var factory = selectAllCall(code.get(k - 6));
+        if (code.get(k - 6).getOpcode() != Opcode.INVOKE_STATIC || factory == null || !factory.getDefiningClass().equals(m.getDefiningClass()) ||
+            !model.equals(factory.getReturnType()) || !bubbleArgs(code.get(k - 6)).equals(List.of(context, session))) return null;
+        var sessionField = selectAllField(code.get(k - 7));
+        if (code.get(k - 7).getOpcode() != Opcode.IGET_OBJECT || sessionField == null || !sessionField.getDefiningClass().equals(m.getDefiningClass()) ||
+            !SELECT_ALL_SESSION.equals(sessionField.getType()) || ((TwoRegisterInstruction) code.get(k - 7)).getRegisterA() != session ||
+            ((TwoRegisterInstruction) code.get(k - 7)).getRegisterB() != owner) return null;
+        var contextField = selectAllField(code.get(k - 8));
+        if (code.get(k - 8).getOpcode() != Opcode.IGET_OBJECT || contextField == null || !contextField.getDefiningClass().equals(m.getDefiningClass()) ||
+            !SELECT_ALL_CONTEXT.equals(contextField.getType()) || ((TwoRegisterInstruction) code.get(k - 8)).getRegisterA() != context ||
+            ((TwoRegisterInstruction) code.get(k - 8)).getRegisterB() != owner) return null;
+        int free = 0;
+        for (int r = 0; r < owner; r++) if (r != list) free++;
+        if (free < 5) return null;
+        return new SelectAllBar(selectAllId(label), model, iconType);
+    }
+
+    /** The bar's tap handler, as SelectAllChats.kt's selectAllClickSite reads it. */
+    static boolean selectAllClick(Method m) {
+        if (AccessFlags.STATIC.isSet(m.getAccessFlags()) || !"V".equals(m.getReturnType()) || m.getImplementation() == null) return false;
+        if (!m.getParameterTypes().stream().map(Object::toString).toList()
+            .equals(List.of("Landroid/view/View;", SELECT_ALL_STRING, SELECT_ALL_STRING, "I"))) return false;
+        var code = instructions(m);
+        int id = parameterRegister(m, 2);
+        if (parameterRegister(m, 0) < 1 || mediaTargets(m).contains(0)) return false;
+        boolean archive = false, equals = false, copied = false;
+        for (var i : code) {
+            if (SELECT_ALL_ARCHIVE.equals(selectAllString(i))) archive = true;
+            var call = selectAllCall(i);
+            if (i.getOpcode() == Opcode.INVOKE_VIRTUAL && call != null && "Ljava/lang/String;->equals(Ljava/lang/Object;)Z".equals(selectAllId(call))) equals = true;
+            var op = i.getOpcode();
+            if ((op == Opcode.MOVE_OBJECT || op == Opcode.MOVE_OBJECT_FROM16 || op == Opcode.MOVE_OBJECT_16) &&
+                ((TwoRegisterInstruction) i).getRegisterB() == id) copied = true;
+        }
+        return archive && equals && copied;
+    }
+
+    /** Whether the state has exactly one (ThreadKey) add that reads its picked field, adds, then redraws, as selectAllPick. */
+    static boolean selectAllPick(ClassDef state) {
+        var found = new LinkedHashSet<String>();
+        for (var m : state.getMethods()) {
+            if (AccessFlags.STATIC.isSet(m.getAccessFlags()) || !"V".equals(m.getReturnType()) || m.getImplementation() == null) continue;
+            if (!m.getParameterTypes().stream().map(Object::toString).toList().equals(List.of(SELECT_ALL_KEY))) continue;
+            var code = instructions(m);
+            int self = parameterRegister(m, 0), key = parameterRegister(m, 1);
+            for (int i = 0; i + 2 < code.size(); i++) {
+                var read = selectAllField(code.get(i));
+                var add = selectAllCall(code.get(i + 1));
+                var redraw = selectAllCall(code.get(i + 2));
+                if (code.get(i).getOpcode() != Opcode.IGET_OBJECT || read == null || !read.getDefiningClass().equals(state.getType()) ||
+                    ((TwoRegisterInstruction) code.get(i)).getRegisterB() != self) continue;
+                int held = ((TwoRegisterInstruction) code.get(i)).getRegisterA();
+                if (code.get(i + 1).getOpcode() != Opcode.INVOKE_VIRTUAL || add == null || !"add".equals(add.getName()) ||
+                    !add.getDefiningClass().equals(read.getType()) || !selectAllParams(add).equals(List.of("Ljava/lang/Object;")) ||
+                    !"Z".equals(add.getReturnType()) || !bubbleArgs(code.get(i + 1)).equals(List.of(held, key))) continue;
+                if (code.get(i + 2).getOpcode() != Opcode.INVOKE_STATIC || redraw == null || !redraw.getDefiningClass().equals(state.getType()) ||
+                    !selectAllParams(redraw).equals(List.of(state.getType())) || !"V".equals(redraw.getReturnType()) ||
+                    !bubbleArgs(code.get(i + 2)).equals(List.of(self))) continue;
+                found.add(read.getName() + "," + redraw.getName());
+                break;
+            }
+        }
+        return found.size() == 1;
+    }
+
+    /** Whether the key call's first instruction reads a ThreadKey off its ThreadSummary parameter. */
+    static boolean selectAllKeyField(Map<String, ClassDef> byType, String call) {
+        var cls = byType.get(call.substring(0, call.indexOf("->")));
+        if (cls == null) return false;
+        for (var m : cls.getMethods()) {
+            if (!hookId(m).equals(call)) continue;
+            if (!AccessFlags.STATIC.isSet(m.getAccessFlags())) return false;
+            var code = instructions(m);
+            if (code.isEmpty()) return false;
+            var field = selectAllField(code.get(0));
+            return code.get(0).getOpcode() == Opcode.IGET_OBJECT && field != null && SELECT_ALL_SUMMARY.equals(field.getDefiningClass()) &&
+                SELECT_ALL_KEY.equals(field.getType()) && ((TwoRegisterInstruction) code.get(0)).getRegisterB() == parameterRegister(m, 0);
+        }
+        return false;
+    }
+
+    /** Whether the label setter writes exactly one String field of the button off its second parameter. */
+    static boolean selectAllLabelField(Map<String, ClassDef> byType, SelectAllBar bar) {
+        var cls = byType.get(bar.labelSetter().substring(0, bar.labelSetter().indexOf("->")));
+        if (cls == null) return false;
+        for (var m : cls.getMethods()) {
+            if (!hookId(m).equals(bar.labelSetter())) continue;
+            if (!AccessFlags.STATIC.isSet(m.getAccessFlags())) return false;
+            int button = parameterRegister(m, 1);
+            var written = new LinkedHashSet<String>();
+            for (var i : instructions(m)) {
+                var field = selectAllField(i);
+                if (i.getOpcode() == Opcode.IPUT_OBJECT && field != null && field.getDefiningClass().equals(bar.model()) &&
+                    SELECT_ALL_STRING.equals(field.getType()) && ((TwoRegisterInstruction) i).getRegisterB() == button) written.add(selectAllId(field));
+            }
+            return written.size() == 1;
+        }
+        return false;
+    }
+
+    /** select_all_state, select_all_bar and select_all_click: the methods the control hooks. Mirrors findSelectAllChats. */
+    static Map<String, List<Method>> selectAllChats(List<ClassDef> classes) {
+        var none = new LinkedHashMap<String, List<Method>>();
+        none.put("select_all_state", List.of());
+        none.put("select_all_bar", List.of());
+        none.put("select_all_click", List.of());
+        var states = new LinkedHashMap<Method, SelectAllState>();
+        for (var cls : classes) for (var m : cls.getMethods()) {
+            var site = selectAllState(m);
+            if (site != null) states.put(m, site);
+        }
+        if (states.size() != 1) return none;
+        var state = states.entrySet().iterator().next();
+        var byType = new HashMap<String, ClassDef>();
+        for (var cls : classes) byType.put(cls.getType(), cls);
+        var stateClass = byType.get(state.getValue().stateType());
+        if (stateClass == null || !selectAllPick(stateClass) || !selectAllKeyField(byType, state.getValue().key())) return none;
+        var bars = new LinkedHashMap<Method, SelectAllBar>();
+        for (var cls : classes) {
+            int configs = 0;
+            for (Field f : cls.getFields()) if (!AccessFlags.STATIC.isSet(f.getAccessFlags()) && SELECT_ALL_CONFIG.equals(f.getType())) configs++;
+            if (configs != 1) continue;
+            for (var m : cls.getMethods()) {
+                var site = selectAllBar(m);
+                if (site != null) bars.put(m, site);
+            }
+        }
+        if (bars.size() != 1) return none;
+        var bar = bars.entrySet().iterator().next();
+        var toolbar = byType.get(bar.getKey().getDefiningClass());
+        var clicks = new ArrayList<Method>();
+        for (var m : toolbar.getMethods()) if (selectAllClick(m)) clicks.add(m);
+        if (clicks.size() != 1 || !selectAllLabelField(byType, bar.getValue())) return none;
+        var icons = byType.get(bar.getValue().iconType());
+        if (icons == null) return none;
+        var constants = enumConstantFields(icons);
+        if (!constants.containsKey("CHECKMARK_CIRCLE_OUTLINE") || !constants.containsKey("CHECKMARK_CIRCLE")) return none;
+        var found = new LinkedHashMap<String, List<Method>>();
+        found.put("select_all_state", List.of(state.getKey()));
+        found.put("select_all_bar", List.of(bar.getKey()));
+        found.put("select_all_click", List.of(clicks.get(0)));
+        return found;
     }
 }

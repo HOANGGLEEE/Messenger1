@@ -116,6 +116,15 @@ public class HostScreensTest {
         assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, HostScreens.intentFor(app, HostScreens.RESTART).getFlags());
     }
 
+    @Test public void aSheetAlwaysGetsAFreshSettingsScreen() {
+        Application app = RuntimeEnvironment.getApplication();
+        assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK, HostScreens.sheetIntentFor(app).getFlags());
+        mount();
+        Intent hosted = HostScreens.sheetIntentFor(app);
+        assertEquals(new ComponentName(app.getPackageName(), HostScreens.SCREEN_HOST), hosted.getComponent());
+        assertEquals(SEPARATE | Intent.FLAG_ACTIVITY_CLEAR_TASK, hosted.getFlags());
+    }
+
     @Test public void aDisabledSettingsActivityCountsAsHosted() {
         Application app = RuntimeEnvironment.getApplication();
         app.getPackageManager().setComponentEnabledSetting(new ComponentName(app, SettingsActivity.class),
@@ -964,6 +973,8 @@ public class HostScreensTest {
                 TextView help = root.findViewWithTag("access_help");
                 assertEquals(new SettingsText(app).get(mounted ? "access_help_hosted_menu" : "access_help_menu"), help.getText().toString());
                 assertEquals(mounted, root.findViewWithTag("hide_drawer_icon") == null);
+                // The stock screen a Root Mount install shows settings in never hears that it was left (#207).
+                assertEquals(mounted, root.findViewWithTag(SettingsActivity.IN_RECENTS) == null);
                 root.findViewWithTag("restart_messenger").performClick();
                 Intent restart = Shadows.shadowOf(screen.get()).getNextStartedActivity();
                 assertEquals(mounted ? HostScreens.SCREEN_HOST : RestartActivity.class.getName(), restart.getComponent().getClassName());

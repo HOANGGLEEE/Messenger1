@@ -4,8 +4,9 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.AccessFlags
@@ -48,7 +49,7 @@ internal const val PINNED_CHAT_ROUTE = "$HOST_SCREENS->pinnedChatRoute()Ljava/la
  * place wherever the pinned count is compared with it: the Pin row's check before a pin, the recount after one, the chat
  * list's fetch of pinned chats and the thread details' Pin state. Family B reads it in one getter those places call.
  */
-internal const val PINNED_CHAT_LIMIT_CONFIG = 0x82059500020f8fL
+internal const val PINNED_CHAT_LIMIT_CONFIG = 0x82058c00020f73L
 
 internal const val PINNED_CHAT_LIMIT_GATE = "$SETTINGS->pinnedChatLimit(I)I"
 
@@ -101,10 +102,12 @@ private fun Method.pinLimitGot(): Int? {
     return if (code.getOrNull(at + 1)?.opcode == Opcode.MOVE_RESULT) at + 1 else null
 }
 
+internal val pinLimitLoaders = methodCheck { _, method -> method.limitLoads().isNotEmpty() }
+
 /** Every method that reads the limit, when each one reads it that way, or none. A getter's callers read it in its place. */
 private fun pinLimitReaders(classes: Iterable<ClassDef>): List<Method> {
     pinLimitGetters = emptySet()
-    val direct = classes.flatMap { it.methods }.filter { it.limitLoads().isNotEmpty() }
+    val direct = pinLimitLoaders.methods(classes)
     if (direct.isEmpty() || direct.any { it.pinnedChatLimitRead() == null }) return emptyList()
     pinLimitGetters = direct.filter { it.isPinLimitGetter() }.map { it.hookId() }.toSet()
     if (pinLimitGetters.isEmpty()) return direct
@@ -343,7 +346,7 @@ internal fun resolvePinnedChatRoute(row: Method, items: Method, classOf: (String
 }
 
 /** Checks the extension's half before any edit and returns the stub the route goes into. */
-internal fun BytecodePatchContext.pinnedChatStub(): MutableMethod {
+internal fun pinnedChatStub(): MutableMethod {
     val calls = classDefByOrNull(LOCAL_PINS)?.methods?.toList().orEmpty()
     for (id in listOf(PIN_ROW_CALL, UNPIN_ROW_CALL, PINNING_CALL, UNPINNING_CALL, PIN_FULL_CALL, PIN_ARRANGE_CALL)) {
         val call = calls.singleOrNull { it.hookId() == id }

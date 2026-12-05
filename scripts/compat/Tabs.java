@@ -139,7 +139,8 @@ final class Tabs {
             var name = r.getDefiningClass() + "->" + r.getName() + "(" + String.join("", r.getParameterTypes()) + ")" + r.getReturnType();
             if (XANALYTICS_FLUSH.equals(name)) flushes++;
             else if (XANALYTICS_UPLOAD.equals(name)) { uploads++; uploadAfterFlush = flushes == 1; }
-            else if (!"get".equals(r.getName()) || !r.getParameterTypes().isEmpty() || !"Ljava/lang/Object;".equals(r.getReturnType())) return false;
+            // The provider's no-argument getter: get() up to 587, DRE() in 588.
+            else if (!r.getParameterTypes().isEmpty() || !"Ljava/lang/Object;".equals(r.getReturnType())) return false;
         }
         return flushes == 1 && uploads == 1 && uploadAfterFlush && returns == 1 && last.getOpcode() == Opcode.RETURN_VOID;
     }
@@ -379,7 +380,77 @@ final class Tabs {
     }
 
     static final String TAB_CONFIG_TRACE = "MessengerTabConfigurationCreator.createTabConfiguration";
+    static final String TAB_ICON_TRACE = "TabBarPresenter.createRenderInfo";
     static final Set<String> HIDABLE_TABS = Set.of("PEOPLE", "JEWEL", "AI", "MUSE");
+
+    /**
+     * tab_labels: one tab's description, built from its icon holder, the content description, the title under the icon
+     * and whether it takes a badge. Named by the two literals Kotlin's null checks carry. Every match must have one
+     * title store, behind a null check on the title, with a scratch register free and nothing jumping to it or
+     * catching around it, or none counts. The patch proves the dataflow too. Mirrors TabLabels.kt.
+     */
+    static List<Method> tabDescriptions(List<ClassDef> classes) {
+        var found = new ArrayList<Method>();
+        for (var cls : classes) for (var method : cls.getMethods()) {
+            if (method.getImplementation() == null || !"<init>".equals(method.getName()) ||
+                AccessFlags.STATIC.isSet(method.getAccessFlags()) || !"V".equals(method.getReturnType())) continue;
+            var params = new ArrayList<String>();
+            for (var t : method.getParameterTypes()) params.add(t.toString());
+            if (params.size() != 4 || !params.get(0).startsWith("L") || !"Ljava/lang/String;".equals(params.get(1)) ||
+                !"Ljava/lang/String;".equals(params.get(2)) || !"Z".equals(params.get(3))) continue;
+            var strings = new HashSet<String>();
+            for (var i : method.getImplementation().getInstructions())
+                if (i instanceof ReferenceInstruction ri && ri.getReference() instanceof StringReference sr) strings.add(sr.getString());
+            if (strings.contains("tabIconContentDescription") && strings.contains("title")) found.add(method);
+        }
+        for (var method : found) if (titleStore(method) < 0) return List.of();
+        return found;
+    }
+
+    /**
+     * tab_icons: the one method that builds every tab's render info, found by the name Messenger traces it under.
+     * The patch proves the icon sites inside it. Mirrors TabIcons.kt.
+     */
+    static List<Method> tabIconBuilders(List<ClassDef> classes) {
+        var found = new ArrayList<Method>();
+        for (var cls : classes) for (var method : cls.getMethods()) {
+            if (method.getImplementation() == null) continue;
+            for (var i : method.getImplementation().getInstructions())
+                if (i instanceof ReferenceInstruction ri && ri.getReference() instanceof StringReference sr &&
+                    TAB_ICON_TRACE.equals(sr.getString())) { found.add(method); break; }
+        }
+        return found;
+    }
+
+    /** Index of the one store of the title on the holder, with the room and the shape the patch needs, or -1. */
+    static int titleStore(Method method) {
+        var impl = method.getImplementation();
+        var code = instructions(method);
+        int registers = impl.getRegisterCount(), title = registers - 5 + 3, self = registers - 5;
+        // The switch needs a local for its scratch, and the title goes back through a const-string.
+        if (registers - 5 < 1 || title > 255) return -1;
+        int store = -1;
+        for (int i = 0; i < code.size(); i++) {
+            if (code.get(i).getOpcode() != Opcode.IPUT_OBJECT || !(code.get(i) instanceof TwoRegisterInstruction put) ||
+                put.getRegisterA() != title || put.getRegisterB() != self ||
+                !(((ReferenceInstruction) code.get(i)).getReference() instanceof FieldReference field) ||
+                !"Ljava/lang/String;".equals(field.getType())) continue;
+            if (store >= 0) return -1;
+            store = i;
+        }
+        if (store < 0) return -1;
+        boolean checked = false;
+        for (int i = 0; i < store; i++)
+            if (code.get(i).getOpcode() == Opcode.IF_EQZ && register(code.get(i)) == title) checked = true;
+        if (!checked || mediaTargets(method).contains(store)) return -1;
+        int address = 0;
+        for (int i = 0; i < store - 1; i++) address += code.get(i).getCodeUnits();
+        for (var block : impl.getTryBlocks()) {
+            int end = block.getStartCodeAddress() + block.getCodeUnitCount();
+            if (address < end && address + code.get(store - 1).getCodeUnits() + code.get(store).getCodeUnits() > block.getStartCodeAddress()) return -1;
+        }
+        return store;
+    }
 
     /**
      * tab_config: the bottom bar's tab-list builder, an instance (Context, FbUserSession) method naming its trace. Every
@@ -629,11 +700,11 @@ final class Tabs {
                 refParams(target).equals(List.of("Landroid/content/res/Resources;", "I")));
     }
 
-    /** 587's numbering of the @ list row flags. Meta renumbers them with each release. Mirrors AiMentionRows.kt. */
+    /** 588's numbering of the @ list row flags. Meta renumbers them with each release. Mirrors AiMentionRows.kt. */
     record AiRowFlags(Set<Long> row, Set<Long> chat, long shared, long encrypted, long imagine, long imagineYourself) {}
     static final AiRowFlags AI_ROW_FLAGS =
-        new AiRowFlags(Set.of(0x810606011b2d20L, 0x81060601042d19L), Set.of(0x810606011b2d20L, 0x81060600042cd6L),
-            0x810606011b2d20L, 0x81060600052cd7L, 0x81060600402ce7L, 0x81060600f92d15L);
+        new AiRowFlags(Set.of(0x8105fd011b2d32L, 0x8105fd01042d2bL), Set.of(0x8105fd011b2d32L, 0x8105fd00042ce8L),
+            0x8105fd011b2d32L, 0x8105fd00052ce9L, 0x8105fd00402cf9L, 0x8105fd00f92d27L);
     static final String CAPABILITIES = "Lcom/facebook/xapp/messaging/capability/vector/Capabilities;";
     static final String FB_SESSION_TYPE = "Lcom/facebook/auth/usersession/FbUserSession;";
 
@@ -663,8 +734,13 @@ final class Tabs {
             if (method.getImplementation() != null && AccessFlags.STATIC.isSet(method.getAccessFlags()) && method.getParameterTypes().isEmpty() &&
                 "Z".equals(method.getReturnType()) && serverFlags(method).equals(Set.of(build.shared()))) getters.add(hookId(method));
         var rows = new TreeMap<String, List<Method>>();
+        var renders = new ArrayList<Method>();
         for (var cls : classes) for (var method : cls.getMethods()) {
-            if (method.getImplementation() == null || AccessFlags.STATIC.isSet(method.getAccessFlags()) || !"Z".equals(method.getReturnType())) continue;
+            if (method.getImplementation() == null) continue;
+            if (AccessFlags.STATIC.isSet(method.getAccessFlags()) || !"Z".equals(method.getReturnType())) {
+                if (serverFlags(method).contains(build.imagineYourself())) renders.add(method);
+                continue;
+            }
             var params = new ArrayList<String>();
             for (var p : method.getParameterTypes()) params.add(p.toString());
             var flags = serverFlags(method);
@@ -677,10 +753,48 @@ final class Tabs {
             else if (params.equals(List.of(FB_SESSION_TYPE, THREAD_KEY, CAPABILITIES, "Z", "Z")) && flags.contains(build.imagine())) row = "imagine";
             else if (params.equals(List.of(FB_SESSION_TYPE, THREAD_KEY, CAPABILITIES)) && flags.contains(build.imagineYourself())) row = "imagine_yourself";
             if (row != null) rows.computeIfAbsent(row, k -> new ArrayList<>()).add(method);
+            else if (flags.contains(build.imagineYourself())) renders.add(method);
         }
-        if (rows.size() != 5 || rows.values().stream().anyMatch(m -> m.size() != 1)) return List.of();
+        if (rows.values().stream().anyMatch(m -> m.size() != 1)) return List.of();
         var checks = rows.values().stream().map(m -> m.get(0)).toList();
-        return checks.stream().map(Method::getDefiningClass).distinct().count() == 1 ? checks : List.of();
+        if (checks.stream().map(Method::getDefiningClass).distinct().count() != 1) return List.of();
+        if (rows.size() == 5) return checks;
+        // 588 keeps four checks and inlines imagine yourself into the renders that build its row.
+        if (rows.size() != 4 || rows.containsKey("imagine_yourself") || renders.isEmpty() ||
+            renders.stream().anyMatch(m -> imagineYourselfGates(m, build.imagineYourself()) == null)) return List.of();
+        var all = new ArrayList<>(checks);
+        all.addAll(renders);
+        return all;
+    }
+
+    /**
+     * AiMentionRows.kt's imagineYourselfGates: each read of the flag is const-wide, a static (Object, J)Z getter,
+     * move-result and an if-eqz on the answer, with no branch landing inside and no try covering the if-eqz. The
+     * if-eqz indexes, or null when any read has another shape.
+     */
+    static List<Integer> imagineYourselfGates(Method method, long flag) {
+        var code = instructions(method);
+        var targets = mediaTargets(method);
+        int[] addresses = new int[code.size() + 1];
+        for (int i = 0; i < code.size(); i++) addresses[i + 1] = addresses[i] + code.get(i).getCodeUnits();
+        var gates = new ArrayList<Integer>();
+        for (int at = 0; at < code.size(); at++) {
+            if (code.get(at).getOpcode() != Opcode.CONST_WIDE || ((WideLiteralInstruction) code.get(at)).getWideLiteral() != flag) continue;
+            int wide = register(code.get(at));
+            if (at + 3 >= code.size()) return null;
+            var call = code.get(at + 1); var answer = code.get(at + 2); var gate = code.get(at + 3);
+            if (call.getOpcode() != Opcode.INVOKE_STATIC || !(call instanceof FiveRegisterInstruction args) || args.getRegisterCount() != 3 ||
+                args.getRegisterD() != wide || args.getRegisterE() != wide + 1 || args.getRegisterC() == wide || args.getRegisterC() == wide + 1 ||
+                !(((ReferenceInstruction) call).getReference() instanceof MethodReference getter) || !"Z".equals(getter.getReturnType()) ||
+                !refParams(getter).equals(List.of("Ljava/lang/Object;", "J")) || answer.getOpcode() != Opcode.MOVE_RESULT ||
+                gate.getOpcode() != Opcode.IF_EQZ || register(gate) != register(answer) ||
+                targets.contains(at + 1) || targets.contains(at + 2) || targets.contains(at + 3)) return null;
+            int address = addresses[at + 3];
+            for (var block : method.getImplementation().getTryBlocks())
+                if (block.getStartCodeAddress() <= address && address < block.getStartCodeAddress() + block.getCodeUnitCount()) return null;
+            gates.add(at + 3);
+        }
+        return gates.isEmpty() ? null : gates;
     }
 
     /**
@@ -829,5 +943,44 @@ final class Tabs {
             if (returns == 1 && download) found.add(method);
         }
         return found.size() == 1 ? found : new ArrayList<>();
+    }
+
+    /** The server flag that gives an account the Menu tab instead of the side menu. Mirrors MenuTab.kt. */
+    static final long MENU_TAB_FLAG = 0x101010e00001612L;
+
+    static boolean readsMenuTabFlag(Instruction i) {
+        return i.getOpcode() == Opcode.CONST_WIDE && ((WideLiteralInstruction) i).getWideLiteral() == MENU_TAB_FLAG;
+    }
+
+    static boolean isConst4(Instruction i, int register, int value) {
+        return i.getOpcode() == Opcode.CONST_4 && register(i) == register && ((NarrowLiteralInstruction) i).getNarrowLiteral() == value;
+    }
+
+    /**
+     * tab_menu_flag: every method that loads the Menu tab flag, when each is an instance (FbUserSession)Z that loads it
+     * once, starts its answer as a const/4 no, and sets it yes with a const/4 right ahead of its one return, in a register
+     * move-result can take. Mirrors MenuTab.kt.
+     */
+    static List<Method> menuTabFlag(List<ClassDef> classes) {
+        var found = new ArrayList<Method>();
+        for (var cls : classes) for (var method : cls.getMethods()) {
+            if (method.getImplementation() == null) continue;
+            for (var i : method.getImplementation().getInstructions()) if (readsMenuTabFlag(i)) { found.add(method); break; }
+        }
+        for (var method : found) {
+            var params = method.getParameterTypes();
+            if (AccessFlags.STATIC.isSet(method.getAccessFlags()) || !"Z".equals(method.getReturnType()) || params.size() != 1 ||
+                !BUBBLE_SESSION.equals(params.get(0).toString())) return List.of();
+            var code = instructions(method);
+            int loads = 0, at = -1, returns = 0;
+            for (int i = 0; i < code.size(); i++) {
+                if (readsMenuTabFlag(code.get(i))) loads++;
+                if (code.get(i).getOpcode() == Opcode.RETURN) { returns++; at = i; }
+            }
+            if (loads != 1 || returns != 1) return List.of();
+            int answer = register(code.get(at));
+            if (answer > 255 || !isConst4(code.get(0), answer, 0) || at < 1 || !isConst4(code.get(at - 1), answer, 1)) return List.of();
+        }
+        return found;
     }
 }

@@ -30,7 +30,11 @@ private val PROVED_BY_VALIDATE_HOOK: Set<String> by lazy { controlHooks.filterKe
 private val PROVED_ONLY_BY_THE_PATCH: Map<String, String> =
     (listOf("bubble_mode", "browser", "subtabs", "people_jewel") + pluginGates.keys)
         .associateWith { "CompatReport proves the body through a profile field, and FIELD_CONTROLS fails the control when it changes" } +
-    listOf(HIDE_READ_RECEIPTS, REPLY_READ).associateWith { "the patch proves the account's identity dataflow, CompatReport only the seen handler's and dispatcher's outline" }
+    listOf(HIDE_READ_RECEIPTS, REPLY_READ).associateWith { "the patch proves the account's identity dataflow, CompatReport only the seen handler's and dispatcher's outline" } +
+    mapOf(DELIVERY_RECEIPT to "the patch proves the batch has left its holder under the lock, CompatReport only the sender's outline",
+        APPEAR_OFFLINE to "the patch proves the status is handed over in a four-bit register nothing jumps onto, CompatReport only the report's outline",
+        AVAILABILITY_SETTING to "the patch proves the flag goes straight from Messenger's own setting into the JSON, CompatReport only the listener's outline",
+        MARK_READ_LOCALLY to "the patch proves nothing jumps onto either mark call and finds a register nothing reads after the read call, CompatReport only the handler's outline")
 
 /**
  * findControls, checked against CompatReport's findControls on the same classes. CompatReport must never resolve a
@@ -62,17 +66,24 @@ private fun mirrored(classes: Iterable<ClassDef>, skip: Set<String>, find: (List
         val swap = proved.flatMap { found.getValue(it) }.filter { it.implementation != null }.associateWith { it.starved() }
         if (swap.isNotEmpty()) {
             val starved = list.map { it.withMethods(swap) }
-            val saved = listOf(messageTextGetterName, messageIdGetterName, messageIsUnsentGetterName)
+            val saved = listOf(messageTextGetterName, messageIdGetterName, messageIsUnsentGetterName, messageOtidGetterName, messageRowInterface,
+                messageTimestampGetterName, messageSenderGetterName, messageContentTypeGetterName, messageContentSubtypeGetterName)
             val savedLog = messageLogContract
             val savedQuiet = quietChatContract
             val savedThreads = readReceiptThreadFields
             val savedRecipe = markReadRecipe
             val savedLogButton = messageLogButtonRecipe
-            val savedThemePick = appThemePick
             val savedVoiceMenu = saveVoiceMenuRecipe
+            val savedRemoveContact = removeContactRecipe
+            val savedSelectAll = selectAllRecipe
+            val savedUnsendMore = unsendMoreRecipe
+            val savedPinnedBar = pinnedBarRecipe
             val savedPicture = autoReplyPictureRecipe
+            val savedScheduled = scheduledSendRecipe
             val savedGallery = galleryRoute
             val savedGalleryChat = galleryChatRoute
+            val savedViewOnce = viewOnceGate
+            val savedPaste = pasteRoute
             val savedCircle = vitoCircleField
             val savedTile = tileShapeSetter
             val savedPinGetters = pinLimitGetters
@@ -86,16 +97,28 @@ private fun mirrored(classes: Iterable<ClassDef>, skip: Set<String>, find: (List
                 messageTextGetterName = saved[0]
                 messageIdGetterName = saved[1]
                 messageIsUnsentGetterName = saved[2]
+                messageOtidGetterName = saved[3]
+                messageRowInterface = saved[4]
+                messageTimestampGetterName = saved[5]
+                messageSenderGetterName = saved[6]
+                messageContentTypeGetterName = saved[7]
+                messageContentSubtypeGetterName = saved[8]
                 messageLogContract = savedLog
                 quietChatContract = savedQuiet
                 readReceiptThreadFields = savedThreads
                 markReadRecipe = savedRecipe
                 messageLogButtonRecipe = savedLogButton
-                appThemePick = savedThemePick
                 saveVoiceMenuRecipe = savedVoiceMenu
+                removeContactRecipe = savedRemoveContact
+                selectAllRecipe = savedSelectAll
+                unsendMoreRecipe = savedUnsendMore
+                pinnedBarRecipe = savedPinnedBar
                 autoReplyPictureRecipe = savedPicture
+                scheduledSendRecipe = savedScheduled
                 galleryRoute = savedGallery
                 galleryChatRoute = savedGalleryChat
+                viewOnceGate = savedViewOnce
+                pasteRoute = savedPaste
                 vitoCircleField = savedCircle
                 tileShapeSetter = savedTile
                 pinLimitGetters = savedPinGetters

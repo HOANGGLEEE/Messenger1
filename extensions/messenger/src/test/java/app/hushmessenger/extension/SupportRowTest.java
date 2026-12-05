@@ -69,7 +69,11 @@ public class SupportRowTest {
     }
 
     @Test public void reportAProblemSitsJustAboveSupportAndOpensAFilledReport() throws Exception {
-        Settings.preferences.edit().putBoolean("people", true).putBoolean("typing", true).commit();
+        Settings.preferences.edit().putBoolean("people", true).putBoolean("stories", true).putBoolean("typing", true).commit();
+        // #241: People has been used, Stories hasn't yet, and Typing's hook failed with nothing working since.
+        long now = System.currentTimeMillis();
+        Settings.activeAt.put("people", now);
+        Settings.hookErrors.put("typing", "java.lang.IllegalStateException at TypingIndicator.hide:7|" + now);
         try (var screen = Robolectric.buildActivity(SettingsActivity.class).setup()) {
             View root = screen.get().getWindow().getDecorView();
             root.findViewWithTag("tab_app").performClick();
@@ -93,10 +97,41 @@ public class SupportRowTest {
             assertTrue(url.length() <= ProblemReport.MAX_LENGTH);
             String body = java.net.URLDecoder.decode(url.substring(prefix.length()), "UTF-8");
             assertTrue(body, body.startsWith("Versions: HushMessenger " + BuildConfig.VERSION_NAME + " on Messenger "));
-            assertTrue(body, body.contains("\nControls on: Hide People You May Know, Hide typing indicator\n"));
+            assertTrue(body, body.contains("\nErrors: Hide typing indicator (java.lang.IllegalStateException at TypingIndicator.hide:7)\n"
+                + "Controls on: Hide People You May Know, Hide stories and notes (not used yet), Hide typing indicator\n"));
             assertTrue(body, body.endsWith("What happened:\n\n\nWhat I expected:\n\n"));
             // No package name, so a clone install's name stays private too.
             assertFalse(body, body.contains(screen.get().getPackageName()));
+        } finally {
+            Settings.activeAt.remove("people");
+            Settings.hookErrors.remove("typing");
+        }
+    }
+
+    /**
+     * #267: a report with Allow screenshots on couldn't say whether the Save button under it was on. The switches under
+     * a control that are on follow its title, and one under a control that's off isn't listed.
+     */
+    @Test public void theReportNamesTheSwitchesUnderAControlThatAreOn() throws Exception {
+        Settings.preferences.edit().putBoolean("allow_screenshot", true).putBoolean(ViewOnceSave.KEY, true)
+            .putBoolean(HomeHeader.KEY, true).putBoolean(HomeHeader.CENTER, true).putBoolean(TabSlide.KEY, true).commit();
+        long now = System.currentTimeMillis();
+        Settings.activeAt.put("allow_screenshot", now);
+        Settings.activeAt.put(HomeHeader.KEY, now);
+        try (var screen = Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            View root = screen.get().getWindow().getDecorView();
+            root.findViewWithTag("tab_app").performClick();
+            root.findViewWithTag("report_problem").performClick();
+            Intent opened = Shadows.shadowOf(screen.get()).getNextStartedActivity();
+            String prefix = ProblemReport.NEW_ISSUE + "?title=&body=";
+            String body = java.net.URLDecoder.decode(opened.getDataString().substring(prefix.length()), "UTF-8");
+            String controls = body.substring(body.indexOf("Controls on: "), body.indexOf("\n\nWhat happened:"));
+            assertTrue(controls, controls.contains("Allow screenshots (with Save button on view-once media)"));
+            assertTrue(controls, controls.contains("Your own home header (with Center it)"));
+            assertFalse(controls, controls.contains("Swipe between tabs"));
+        } finally {
+            Settings.activeAt.remove("allow_screenshot");
+            Settings.activeAt.remove(HomeHeader.KEY);
         }
     }
 
@@ -119,11 +154,18 @@ public class SupportRowTest {
             root.findViewWithTag("tab_app").performClick();
             Runnable undo = denyLaunches(screen.get());
             try {
-                for (String tag : new String[] {"source_licenses", "report_problem", "support"}) {
+                for (String tag : new String[] {"report_problem", "support"}) {
                     ShadowToast.reset();
                     root.findViewWithTag(tag).performClick();
                     assertEquals(tag, "Your phone didn't allow opening that page", ShadowToast.getTextOfLatestToast());
                 }
+                // Source and licenses opens in the app, and only its Source code button leaves for a page.
+                ShadowToast.reset();
+                root.findViewWithTag("source_licenses").performClick();
+                assertNull(ShadowToast.getTextOfLatestToast());
+                screen.get().licensesSheet().findViewWithTag("licenses_source").performClick();
+                assertEquals("Your phone didn't allow opening that page", ShadowToast.getTextOfLatestToast());
+                screen.get().licensesSheet().dialog.dismiss();
             } finally {
                 undo.run();
             }

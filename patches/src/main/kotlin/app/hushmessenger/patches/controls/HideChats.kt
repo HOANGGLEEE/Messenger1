@@ -4,8 +4,9 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.AccessFlags
@@ -234,9 +235,14 @@ internal fun MutableMethod.injectHiddenChatTap() {
  * The menu's class for the chat list's long press: the class its plugin builds once the plugin's name is "MenuItems",
  * with one row list and one tap. Empty when there isn't exactly one such class.
  */
+internal val menuItemsBuilders = methodCheck { _, method ->
+    val code = method.implementation?.instructions?.toList().orEmpty()
+    code.indices.any { code.menuBuiltAt(it) != null }
+}
+
 internal fun findHiddenChats(classes: Iterable<ClassDef>): Map<String, List<Method>> {
     val byType = classes.associateBy { it.type }
-    val menus = classes.flatMap { it.methods }.flatMap { method ->
+    val menus = menuItemsBuilders.methods(classes).flatMap { method ->
         val code = method.implementation?.instructions?.toList().orEmpty()
         code.indices.mapNotNull { i -> code.menuBuiltAt(i) }
     }.distinct().mapNotNull { byType[it] }.filter { menu ->
@@ -305,7 +311,7 @@ internal fun resolveHiddenChatRoute(list: Method, row: Method, tap: Method, clas
 }
 
 /** Checks the extension's half before any edit and returns the stub the route goes into. */
-internal fun BytecodePatchContext.hiddenChatStub(): MutableMethod {
+internal fun hiddenChatStub(): MutableMethod {
     val calls = classDefByOrNull(CHAT_HIDING)?.methods?.toList().orEmpty()
     for (id in listOf(HIDDEN_ROWS_CALL, HIDE_ROW_CALL, HIDE_TAP_CALL)) {
         val call = calls.singleOrNull { it.hookId() == id }

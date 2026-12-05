@@ -37,6 +37,8 @@ public final class HostScreens {
     static volatile boolean started;
     /** Starting threw, so safe mode is unknown. Every control stays stock until Messenger restarts, with no retries. */
     static volatile boolean failed;
+    /** How many of Messenger's screens are started, a chat in an Android bubble included. */
+    static volatile int screensShown;
 
     private HostScreens() {}
 
@@ -59,6 +61,11 @@ public final class HostScreens {
             Log.e("HushMessenger", "Can't watch for calls", error);
         }
         try {
+            if (app != null && Settings.bundled(bundledControls()).contains(InvisibleButtons.KEY)) InvisibleButtons.register(app);
+        } catch (RuntimeException | LinkageError error) {
+            Log.e("HushMessenger", "Can't watch Messenger's screens for buttons", error);
+        }
+        try {
             if (app != null) SettingsReopen.watch(app);
         } catch (RuntimeException | LinkageError error) {
             Log.e("HushMessenger", "Can't watch for the first screen after a restart", error);
@@ -78,10 +85,14 @@ public final class HostScreens {
     static final class LeavingMessenger implements Application.ActivityLifecycleCallbacks {
         private int shown;
 
-        @Override public void onActivityStarted(Activity activity) { shown++; }
+        @Override public void onActivityStarted(Activity activity) {
+            shown++;
+            screensShown = shown;
+        }
 
         @Override public void onActivityStopped(Activity activity) {
             shown = Math.max(0, shown - 1);
+            screensShown = shown;
             if (shown == 0 && started && !failed && !activity.isChangingConfigurations()) refreshShortcuts(activity);
         }
 
@@ -93,6 +104,11 @@ public final class HostScreens {
     }
 
     /** Restart, remembering [page] so settings come back on it once Messenger is up again. */
+    /** Whether one of Messenger's own screens is up. Chat heads hide while one is, so a video then isn't in one. */
+    static boolean messengerShowing() {
+        return screensShown > 0;
+    }
+
     static void restartInto(Context context, String page) {
         context.startActivity(intentFor(context, RESTART).putExtra(SettingsReopen.EXTRA, SettingsReopen.page(page)));
     }
@@ -120,7 +136,7 @@ public final class HostScreens {
     }
 
     /**
-     * The Messenger build the patch started from, "587.0.0.54.96|347415354|base": version name, version code and the
+     * The Messenger build the patch started from, "588.1.0.66.98|347617503|base": version name, version code and the
      * mapping its hooks came from. The patch rewrites this, so it holds on Root Mount installs and under Spoof package
      * version, where Android's version code says something else. The extension alone has none.
      */
@@ -152,6 +168,16 @@ public final class HostScreens {
 
     /** Rewritten with Messenger's own Log out, "Lowner;->name(Landroid/content/Context;)V", once the patch proves it (#88). */
     static String logoutRoute() {
+        return "";
+    }
+
+    /** Rewritten with Messenger's own "is this user an AI bot", "Lowner;->name()Z", once the patch proves it (#204). */
+    static String aiUserRoute() {
+        return "";
+    }
+
+    /** Rewritten with the home screen's open tab, its tab list and its tab switch once the patch proves all three. */
+    static String tabSwipeRoute() {
         return "";
     }
 
@@ -485,6 +511,9 @@ public final class HostScreens {
         // Converted copies of picked videos go a day after their last use, switch on or off, without another pick.
         if (started && !failed && Settings.installed.contains(XheAudio.KEY)
                 && context.getPackageName().equals(Application.getProcessName())) XheAudio.pruneLater(context);
+        // After CrashGuard as well, so Pause and safe mode give encrypted chats Messenger's own mute check back.
+        if (started && !failed && Settings.installed.contains(MessageLog.KEY)
+                && context.getPackageName().equals(Application.getProcessName())) MuteQuery.follow(context);
         // A failed start can't follow the switch, so entries an earlier run left on come out. Settings.installed may
         // never have loaded here, and TextStyleActivity checks the manifest itself.
         if (failed && context.getPackageName().equals(Application.getProcessName())) TextStyleActivity.turnOff(context);
@@ -525,6 +554,15 @@ public final class HostScreens {
         // Settings always get their own task, as the real activity's task affinity gives them.
         if (settings || !(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         return intent;
+    }
+
+    /**
+     * Settings opened only to show one sheet over Messenger: the message log, or Schedule a message from a chat's menu.
+     * Settings left open behind Messenger would just come back to the front without reading what the sheet needs, so
+     * this always starts a fresh settings screen.
+     */
+    static Intent sheetIntentFor(Context context) {
+        return intentFor(context, SETTINGS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
     }
 
     static void open(Context context, String screen) {

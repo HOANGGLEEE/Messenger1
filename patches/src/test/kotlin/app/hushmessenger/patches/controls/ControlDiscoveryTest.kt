@@ -31,8 +31,9 @@ class ControlDiscoveryTest {
     )
 
     private fun completeFixture(): List<MutableClass> {
-        val methods = syntheticHooks.filter { it.key !in setOf("unsent_indicator", "delta_unsent", "ai_sticker_cell", "ai_sticker_grid", "screenshot_viewers", COMMUNITY_INBOX, EMOJI_DRAWER, INBOX_SEARCH_BAR, EMOJI_SEARCH, TAB_BADGES, FACEBOOK_BADGE, FACEBOOK_PROFILE_HEADER, TAB_CONFIG, AI_MENTIONS, AI_COMMANDS, AI_SEARCH_HINT, AI_SEARCH_SCREEN_HINT, AI_MENTION_ROWS, AI_SUMMARY, XHE_AUDIO, XHE_TRANSCODE, DISAPPEARING_SWIPE, RECENT_MEDIA, INSTANTS_BUTTON, SAVE_VOICE, SAVE_VOICE_MENU, MESSAGE_ACTIONS, MESSAGE_ACTIONS_MORE, GALLERY_TEMP_FILE, ANALYTICS_UPLOADS, ATTRIBUTION_UPLOADS, AD_EVENTS, MQTT_TELEMETRY, PINNED_CHATS, PIN_ROWS, PIN_ASK, PIN_DROP, PIN_FULL, PIN_LIST, HIDDEN_CHAT_LIST, HIDDEN_CHAT_ROW, HIDDEN_CHAT_TAP, CHAT_MENU_ITEMS, NEARBY_SCANS, WIFI_IDENTITY, PHONE_ID_SYNC, STORY_HOLD, CHAT_PREVIEW, CHAT_PREVIEW_SIZE, LANDSCAPE_LOCK, LANDSCAPE_MEDIA, BLOCKED_LIST_PICTURES, RESTRICTED_NOTIFY, SHARE_STORY, SHARE_STORY_TARGET, FLOATING_TAB_BAR, TAB_BAR_OVERLAY, TAB_BAR_SCROLL_AWAY, AVATAR_SHAPE, STORY_RING, QUIET_CALL_RING, QUIET_CALL_NOTIFICATION, MARK_READ_BAR, HIDE_CALL_BAR, MARK_READ_CLICK, TEXT_STYLE, MESSAGE_LOG, MESSAGE_LOG_BUTTON, MESSAGE_LOG_CLICK, APP_THEME_PICK, UNSENT_CLEAR, QUIET_LOG_CHECK, QUIET_LOG_DROP, AUTO_REPLY, SYSTEM_CAMERA, EXTERNAL_GALLERY, INSTANT_GALLERY, SPECIAL_CONTACTS, MENU_BLUR, GALLERY_TO_CHAT, HIDE_READ_RECEIPTS, REPLY_READ, CAR_MESSAGES, CAR_EXTENSION_GATE, LOCAL_CHAT_SEARCH, CALL_RECORDING, HOME_HEADER, CHAT_HEAD_VIDEO, CALL_BUTTON_BUILT, HIDE_CALL_LISTS) + CUSTOM_FONT_HOOKS }.flatMap { (key, ids) ->
-            ids.map { id ->
+        val methods = syntheticHooks.filter { it.key !in setOf("unsent_indicator", "delta_unsent", "ai_sticker_cell", "ai_sticker_grid", "screenshot_viewers", COMMUNITY_INBOX, EMOJI_DRAWER, INBOX_SEARCH_BAR, LONGER_NOTES, EMOJI_SEARCH, TAB_BADGES, FACEBOOK_BADGE, FACEBOOK_PROFILE_HEADER, TAB_CONFIG, TAB_MENU_FLAG, TAB_LABELS, TAB_ICONS, AI_MENTIONS, AI_COMMANDS, AI_SEARCH_HINT, AI_SEARCH_SCREEN_HINT, AI_MENTION_ROWS, AI_SUMMARY, XHE_AUDIO, XHE_TRANSCODE, DISAPPEARING_SWIPE, RECENT_MEDIA, INSTANTS_BUTTON, SAVE_VOICE, SAVE_VOICE_MENU, MESSAGE_ACTIONS, MESSAGE_ACTIONS_MORE, GALLERY_TEMP_FILE, ANALYTICS_UPLOADS, ATTRIBUTION_UPLOADS, AD_EVENTS, DWELL_TRACKING, MQTT_TELEMETRY, LINK_PLAYER, PINNED_CHATS, PIN_ROWS, PIN_ASK, PIN_DROP, PIN_FULL, PIN_LIST, HIDDEN_CHAT_LIST, HIDDEN_CHAT_ROW, HIDDEN_CHAT_TAP, CHAT_MENU_ITEMS, PROFILE_MENU_ITEMS, PROFILE_MENU_CALL, NEARBY_SCANS, WIFI_IDENTITY, PHONE_ID_SYNC, PASSKEY_LOGIN, RECOVERY_CODE_ROW, SEARCH_SECTIONS, SEARCH_ITEMS, AI_CHAT_OPEN, STORY_CREATE_TILE, PINNED_BAR, OPEN_CHAT_SOUND, OWN_CHAT_SOUNDS, REACTION_READ, STORY_HOLD, CHAT_PREVIEW, CHAT_PREVIEW_SIZE, INBOX_TYPING, MEDIA_CAPTION, MEDIA_CAPTION_EDITOR, MEDIA_CAPTION_CHAT, MEDIA_CAPTION_DIRECT, MEDIA_CAPTION_RESULT, MEDIA_CAPTION_CHIP, MEDIA_CAPTION_CHIP_SEND, LANDSCAPE_LOCK, LANDSCAPE_MEDIA, BLOCKED_LIST_PICTURES, RESTRICTED_NOTIFY, SHARE_STORY, SHARE_STORY_TARGET, FLOATING_TAB_BAR, TAB_BAR_OVERLAY, TAB_BAR_SCROLL_AWAY, TAB_SWIPE, FLOATING_PILL, AVATAR_SHAPE, STORY_RING, QUIET_CALL_RING, QUIET_CALL_NOTIFICATION, QUIET_MODE, MARK_READ_BAR, HIDE_CALL_BAR, MARK_READ_CLICK, TEXT_STYLE, MESSAGE_LOG, MESSAGE_LOG_BUTTON, MESSAGE_LOG_CLICK, UNSENT_CLEAR, QUIET_LOG_CHECK, QUIET_LOG_DROP, MESSAGE_LOG_MEDIA, AUTO_REPLY, SYSTEM_CAMERA, EXTERNAL_GALLERY, INSTANT_GALLERY, SPECIAL_CONTACTS, MENU_BLUR, GALLERY_TO_CHAT, PASTE_PHOTO, SECURE_CHAT, INVISIBLE_BUTTONS, IOS_BARS, REFRESH_RATE, STORY_ROW_SIZE, HIDE_READ_RECEIPTS, REPLY_READ, DELIVERY_RECEIPT, CAR_MESSAGES, CAR_EXTENSION_GATE, LOCAL_CHAT_SEARCH, LOCAL_READ, CALL_RECORDING, HOME_HEADER, CHAT_HEAD_VIDEO, GROOT_TEXTURE, CALL_BUTTON_BUILT, HIDE_CALL_LISTS, VIEW_ONCE_ANYWHERE, APPEAR_OFFLINE, AVAILABILITY_SETTING, CHAT_BAR_PLUS, CHAT_BAR_PLUS_MENU, MARK_READ_LOCALLY, UNREAD_BADGE, CONFIRM_STRANGERS, REMOVE_CONTACT, UNSEND_MORE, SELECT_ALL_STATE, SELECT_ALL_BAR, SELECT_ALL_CLICK, HIDE_CALL_GAMES, BUBBLE_KEYBOARD, MESSAGE_LOG_LOOKUP, MESSAGE_LOG_PREFETCH) + CUSTOM_FONT_HOOKS }.flatMap { (key, ids) ->
+            // The recording sites come with their own classes, screenRecordingFixture's.
+            ids.filter { it !in SYNTHETIC_RECORDING_SITES }.map { id ->
                 if (key == "people_jewel") return@map peopleJewelMethod()
                 if (key == "people_tab") return@map peopleTabMethod()
                 if (key == "people_search") return@map peopleSearchMethod()
@@ -43,6 +44,9 @@ class ControlDiscoveryTest {
                 if (key == "bubbles") return@map bubbleEligibilityMethod()
                 if (key == "bubble_mode") return@map nativeBubbleModeMethod()
                 if (id == STORY_PREVIEW_INIT) return@map fixtureMethod(id, STORY_PREVIEW_INIT_BODY, registers = 23)
+                if (key == "hide_customize") {
+                    return@map fixtureMethod(id, widePluginBody(pluginGates.getValue(key).anchors.single()), registers = WIDE_GATE_REGISTERS)
+                }
                 val body = when (key) {
                     in pluginGates -> pluginBody(pluginGates.getValue(key).anchors.first())
                     "stories" -> """
@@ -94,8 +98,7 @@ class ControlDiscoveryTest {
                     "chat_legacy" -> LEGACY_CHAT_ANIMATION_BODY
                     "growth_notes" -> "const-string v0, \"$NOTES_TIP_SHEET\"\nconst-string v0, \"$NOTES_TIP_TYPE_ARG\"\nconst/4 v0, 0x0\nreturn-object v0"
                     "growth_story_card" -> "sget-object v0, LX/JVI;->A0E:LX/1BL;\nconst/4 v0, 0x1\nreturn v0"
-                    APP_ICONS -> APP_ICON_GATE_BODY
-                    APP_THEMES -> APP_THEME_GATE_BODY
+                    "growth_active_status" -> "const-string v0, \"$ACTIVE_STATUS_UPSELL_KEY\"\nconst/4 v0, 0x1\nreturn v0"
                     "menu_settings" -> when {
                         id.contains("ArrayList") ->
                             "const-string v0, \"messaging.navigation.settingsfolder.folderitem.SettingsFolderItem\"\nconst/4 v0, 0x0\nreturn-object v0"
@@ -107,9 +110,9 @@ class ControlDiscoveryTest {
                     "browser" -> "const/4 v0, 0x0\nreturn v0"
                     else -> error("Missing synthetic resolver fixture for $key")
                 }
-                // The Context-reading app icon check and the parameterless gates, Meta AI search's among them, are instance gates.
-                val staticGate = (key in pluginGates || key == "growth_story_card" || key == APP_THEMES ||
-                    (key == APP_ICONS && "Landroid/content/Context;" !in id)) && !id.substringAfter('(').startsWith(')')
+                // The parameterless gates, Meta AI search's among them, are instance gates.
+                val staticGate = (key in pluginGates || key == "growth_story_card" || key == "growth_active_status") &&
+                    !id.substringAfter('(').startsWith(')')
                 fixtureMethod(id, body, registers = when (key) { "original_photo" -> 22; ORIGINAL_VIDEO -> 24;"chat_animation", "chat_legacy" -> 5; else -> 8 }, flags = AccessFlags.PUBLIC.value or
                     if (staticGate) AccessFlags.STATIC.value else 0)
             }
@@ -119,7 +122,8 @@ class ControlDiscoveryTest {
                 "LX/Txc;" -> listOf(fixtureMethod("LX/Txc;->CH7(Landroid/view/ViewGroup;I)LX/4jw;",
                     "new-instance v0, LX/TxV;\nconst/4 v0, 0x0\nreturn-object v0"))
                 "LX/JZ6;" -> listOf(peopleTabFetchMethod())
-                "LX/7Ya;" -> listOf(appIconAliasMap("LX/7Ya;"))
+                // The chat fragment also takes the result a pasted photo goes in as.
+                "LX/1hl;" -> listOf(pasteResultMethod())
                 else -> emptyList()
             }
             fixtureClass(type, grouped + extra, originals[type],
@@ -128,7 +132,7 @@ class ControlDiscoveryTest {
             fixtureMethod("$IMMUTABLE_LIST->copyOf(Ljava/util/Collection;)$IMMUTABLE_LIST",
                 "const/4 v0, 0x0\nreturn-object v0", flags = AccessFlags.PUBLIC.value or AccessFlags.STATIC.value),
         )), peopleJewelKeyHolder(), storyCardKeyHolder(), debugDumperFixture(), messageWrapperFixture(type = "LX/K1Y;"), searchFieldFixture()) +
-            aiStickerCellFixture(grid = true) + galleryTempFileFixture() + communityInboxFixture().filter { it.type != IMMUTABLE_LIST } + emojiDrawerFixture() + searchIconFixture() + emojiSearchFixture() + tabBadgesFixture() + tabConfigFixture() + aiMentionsFixture() + searchBarFixture() + searchScreenFixture() + profileHeaderFixture() + aiMentionRowsFixture() + aiSummaryFixture() + shareCopyFixture() + disappearingSwipeFixture() + recentMediaFixture() + instantsButtonFixture() + saveVoiceMenuFixture().filter { it.type != MESSAGE } + messageActionsFixture() + analyticsUploadFixture() + attributionUploadFixture() + adEventsFixture() + mqttClientFixture() + pinnedChatLimitFixture() + pinnedChatsFixture() + hiddenChatsMenuFixture() + nearbyScansFixture() + phoneIdFixture() + storyHoldFixture() + chatPreviewFixture() + chatPreviewSizeFixture() + landscapeFixture() + blockedListPicturesFixture() + restrictedNotifyFixture() + shareStoryFixture() + shareTargetFixture() + tabBarFixture() + avatarShapeFixture() + quietCallsFixture() + carMessagesFixture() + localChatSearchFixture() + callRecordingFixture() + homeHeaderFixture() + markReadFixture(immutableList = false) + textFieldFixture() + messageLogFixture() + quietSenderFixture() + messageLogButtonFixture() + appThemePickFixture().filter { it.type != "LX/HQz;" } + readReceiptsFixture() + systemCameraFixture() + galleryToChatFixture() + instantGalleryFixture() + specialContactsFixture() + menuBlurFixture() + chatHeadVideoFixture() + callButtonBuiltFixture() + callButtonListsFixture(immutableList = false) + customFontFixture() +
+            aiStickerCellFixture(grid = true) + galleryTempFileFixture() + communityInboxFixture().filter { it.type != IMMUTABLE_LIST } + emojiDrawerFixture() + searchIconFixture() + emojiSearchFixture() + tabBadgesFixture() + tabConfigFixture() + menuTabFlagFixture() + tabLabelsFixture() + tabIconsFixture() + aiMentionsFixture() + searchBarFixture() + searchScreenFixture() + profileHeaderFixture() + aiMentionRowsFixture() + aiSummaryFixture() + shareCopyFixture() + disappearingSwipeFixture() + recentMediaFixture() + instantsButtonFixture() + saveVoiceMenuFixture().filter { it.type != MESSAGE } + messageActionsFixture() + analyticsUploadFixture() + attributionUploadFixture() + adEventsFixture() + dwellTrackingFixture() + mqttClientFixture() + linkPlayerFixture(browserCheck = false) + pinnedChatLimitFixture() + pinnedChatsFixture() + hiddenChatsMenuFixture() + nearbyScansFixture() + phoneIdFixture() + passkeyLoginFixture() + storyHoldFixture() + chatPreviewFixture() + chatPreviewSizeFixture() + inboxTypingFixture() + mediaCaptionFixture() + mediaCaptionDirectFixture() + mediaCaptionChipFixture() + landscapeFixture() + blockedListPicturesFixture() + restrictedNotifyFixture() + shareStoryFixture() + shareTargetFixture() + tabBarFixture() + tabSwipeFixture() + floatingPillFixture() + avatarShapeFixture() + quietCallsFixture() + quietModeFixture() + carMessagesFixture() + localChatSearchFixture() + localReadFixture() + callRecordingFixture() + homeHeaderFixture() + markReadFixture(immutableList = false) + textFieldFixture() + messageLogFixture() + encryptedTranslatorFixture() + lookupFetcherFixture() + mediaPrefetcherFixture() + quietSenderFixture() + messageLogButtonFixture() + readReceiptsFixture() + systemCameraFixture() + galleryToChatFixture() + pastePhotoFixture() + instantGalleryFixture() + specialContactsFixture() + appearOfflineFixture() + menuBlurFixture() + chatHeadVideoFixture() + screenRecordingFixture() + grootTextureFixture() + callButtonBuiltFixture() + callButtonListsFixture(immutableList = false) + viewOnceAnywhereFixture() + profileMenuItemsFixture() + recoveryCodeRowFixture() + longerNotesFixture() + refreshRateFixture() + reactionFixture() + searchSectionsFixture(source = false) + storyTrayFixture() + openChatSoundFixture() + ownChatSoundsFixture() + markReadLocallyFixture() + unreadBadgeFixture() + confirmStrangersFixture() + removeContactFixture() + selectAllFixture() + unsendMoreFixture() + chatBarMenuFixture() + callGamesFixture() + bubbleKeyboardFixture() + customFontFixture() +
             syntheticHooks.getValue("screenshot_viewers").map { screenshotViewerFixture(it) }
                 .groupBy { it.definingClass }.map { (type, group) -> fixtureClass(type, group) })
         .let { classes ->
@@ -137,6 +141,19 @@ class ControlDiscoveryTest {
             classes.filter { it.type != THREAD_KEY_TYPE } + fixtureClass(THREAD_KEY_TYPE,
                 keys.flatMap { it.methods }, extraFields = keys.flatMap { it.fields },
                 flags = AccessFlags.PUBLIC.value or AccessFlags.FINAL.value)
+        }
+        .let { classes ->
+            // The status report and the special contacts typing handler are both methods of the one presence manager.
+            val managers = classes.filter { it.type == PRESENCE_MANAGER }
+            classes.filter { it.type != PRESENCE_MANAGER } +
+                fixtureClass(PRESENCE_MANAGER, managers.flatMap { it.methods }, extraFields = managers.flatMap { it.fields })
+        }
+        .let { classes ->
+            // The message log's writer and the link player's openers are all methods of the one browser launcher.
+            val launchers = classes.filter { it.type == MESSENGER_BROWSER_LAUNCHER }
+            classes.filter { it.type != MESSENGER_BROWSER_LAUNCHER } +
+                fixtureClass(MESSENGER_BROWSER_LAUNCHER, launchers.flatMap { it.methods },
+                    extraFields = launchers.flatMap { it.fields })
         }
     }
 
@@ -172,6 +189,31 @@ class ControlDiscoveryTest {
         validateControls(found)
         assertEquals(ExpectedTotals.DISCOVERY_FIXTURE_HOOKS, found.values.sumOf { it.size })
         for (key in syntheticHooks.keys) validateControls(found, setOf(key))
+    }
+
+    /** #172: encrypted chats' CQL row classes take both unsent hooks next to the list wrapper's. */
+    @Test fun encryptedChatRowsGetTheUnsentHooksNextToTheListWrapper() {
+        val wrapper = messageWrapperFixture(type = "LX/K1Y;", otidGetter = "CA3", stampGetters = true)
+        fun unsent(dumper: MutableClass, vararg rows: MutableClass) = mirroredControls(listOf(dumper, wrapper) + rows)
+            .filterKeys { it == "unsent_indicator" || it == "delta_unsent" }.mapValues { (_, found) -> found.map { it.hookId() }.sorted() }
+        val withOtid = debugDumperFixture(otidGetter = "CA2", stampGetters = true)
+        assertEquals(mapOf(
+            "delta_unsent" to listOf("LX/K1Y;->Btd(I)Z", "Lfixture/CqlRow;->Btd(I)Z"),
+            "unsent_indicator" to listOf("LX/K1Y;->BWo(I)Ljava/lang/String;", "Lfixture/CqlRow;->BWo(I)Ljava/lang/String;"),
+        ), unsent(withOtid, cqlRowFixture()))
+        val wrapperOnly = mapOf(
+            "delta_unsent" to listOf("LX/K1Y;->Btd(I)Z"),
+            "unsent_indicator" to listOf("LX/K1Y;->BWo(I)Ljava/lang/String;"),
+        )
+        for ((name, rows) in listOf(
+            "no threading id getter" to unsent(withOtid, cqlRowFixture(otidGetter = null)),
+            "another row interface" to unsent(withOtid, cqlRowFixture(interfaceType = "Lfixture/OtherRow;")),
+            "not built on a result set" to unsent(withOtid, cqlRowFixture(init = "Landroid/database/Cursor;")),
+            "a debug writer without the threading id" to unsent(debugDumperFixture(stampGetters = true), cqlRowFixture()),
+            // The text hook's helper also reads the row's time, sender and content type (#172 on 587).
+            "no time, sender or type getters" to unsent(withOtid, cqlRowFixture(stampGetters = false)),
+            "a debug writer without the time" to unsent(debugDumperFixture(otidGetter = "CA2"), cqlRowFixture()),
+        )) assertEquals(wrapperOnly, rows, name)
     }
 
     @Test fun theStoryRingHookIsOnlyThePreviewConstructorThatTakesTheCard() {
@@ -388,6 +430,16 @@ class ControlDiscoveryTest {
         validateControls(found, setOf("mark_read_action"))
         assertFailsWith<PatchException> {
             validateControls(mirroredControls(classes.filter { it.type != "LX/KHu;" }), setOf("mark_read_action"))
+        }
+    }
+
+    // #207: every kind of chat details page has its own composite, and each gates Customize in a 22-register method.
+    @Test fun customizeIsTheWideGateOfEveryDetailsPage() {
+        val found = mirroredControls(completeFixture())
+        assertEquals(setOf("LX/KE0;->A02()Z", "LX/KE1;->A01()Z"), found.getValue("hide_customize").map { it.hookId() }.toSet())
+        validateControls(found, setOf("hide_customize"))
+        assertFailsWith<PatchException> {
+            validateControls(mirroredControls(completeFixture().filter { it.type != "LX/KE1;" }), setOf("hide_customize"))
         }
     }
 }

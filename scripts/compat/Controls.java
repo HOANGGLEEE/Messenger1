@@ -67,11 +67,15 @@ final class Controls {
         if (community != null) found.get("community_inbox").add(community.render());
         found.get("emoji_drawer").addAll(emojiDrawerReaders(classes));
         found.get("inbox_search_bar").addAll(searchIconReaders(classes));
+        found.get("longer_notes").addAll(longerNotes(classes));
         found.get("emoji_search").addAll(emojiSearchWatchers(classes));
         found.get("tab_badges").addAll(tabBadgeDispatchers(classes));
         found.get("facebook_badge").addAll(facebookBadgeChecks(classes));
         found.get("facebook_profile_header").addAll(profileHeaders(classes));
         found.get("tab_config").addAll(tabConfigurations(classes));
+        found.get("tab_menu_flag").addAll(menuTabFlag(classes));
+        found.get("tab_labels").addAll(tabDescriptions(classes));
+        found.get("tab_icons").addAll(tabIconBuilders(classes));
         found.get("ai_mentions").addAll(aiMentionDispatchers(classes));
         found.get("ai_commands").addAll(aiCommandLists(classes));
         var searchBars = searchBarBuilders(classes);
@@ -81,6 +85,7 @@ final class Controls {
         found.get("ai_summary").addAll(aiSummary(classes));
         found.get("xhe_audio").addAll(shareCopies(classes));
         found.get("disappearing_swipe").addAll(disappearingSwipeStarts(classes));
+        found.get("allow_screenshot").addAll(screenRecordingSites(classes));
         found.get("recent_media").addAll(recentMediaDetectors(classes));
         found.get("instants_button").addAll(instantsButtonAttaches(classes));
         found.get("save_voice").addAll(voiceDownloads(classes));
@@ -89,21 +94,41 @@ final class Controls {
         found.get("message_actions_more").addAll(messageActionsMore(classes));
         found.get("hide_read_receipts").addAll(chatSeenBroadcasts(classes));
         found.get("reply_read").addAll(replyReadDispatches(classes));
+        found.get("delivery_receipt").addAll(deliveryReceiptSends(classes));
+        found.get("reaction_read").addAll(reactionSends(classes, stringTables));
         found.get("analytics_uploads").addAll(analyticsUploads(classes));
         found.get("analytics_uploads").addAll(boundUploadTasks(classes));
         found.get("analytics_uploads").addAll(xanalyticsUploadTimers(classes));
         found.get("analytics_uploads").addAll(inProcessUploadStarts(classes, stringTables));
         found.get("attribution_uploads").addAll(attributionUploads(classes));
         found.get("ad_events").addAll(adEvents(classes));
+        found.get("dwell_tracking").addAll(dwellTracking(classes));
         found.get("mqtt_telemetry").addAll(mqttTelemetry(classes));
         pinnedChats(classes).forEach((hook, methods) -> found.get(hook).addAll(methods));
         hiddenChats(classes, inboxTypes).forEach((hook, methods) -> found.get(hook).addAll(methods));
         found.get("nearby_scans").addAll(nearbyScans(classes));
         found.get("wifi_identity").addAll(wifiIdentityReads(classes));
         found.get("phone_id_sync").addAll(phoneIdSync(classes));
+        found.get("passkey_login").addAll(passkeyLogin(classes));
+        found.get("recovery_code_row").addAll(recoveryCodeRow(classes));
+        found.get("search_sections").addAll(searchSections(classes));
+        found.get("search_items").addAll(searchItems(classes));
+        found.get("ai_chat_open").addAll(aiChatOpen(classes));
+        found.get("story_create_tile").addAll(storyCreateTile(classes));
+        found.get("open_chat_sound").addAll(openChatSound(classes));
+        found.get("own_chat_sounds").addAll(ownChatSounds(classes));
         found.get("story_hold").addAll(storyHold(classes));
+        found.get("inbox_typing").addAll(inboxTyping(classes));
+        found.get("media_caption").addAll(mediaCaption(classes));
+        found.get("media_caption_editor").addAll(mediaCaptionEditor(classes, found.get("media_caption")));
+        found.get("media_caption_chat").addAll(mediaCaptionChat(classes, found.get("media_caption_editor")));
+        found.get("media_caption_direct").addAll(mediaCaptionDirect(classes));
+        found.get("media_caption_result").addAll(mediaCaptionResult(classes, found.get("media_caption_editor")));
+        found.get("media_caption_chip").addAll(mediaCaptionChip(classes));
+        found.get("media_caption_chip_send").addAll(mediaCaptionChipSend(classes, found.get("media_caption_chip")));
         found.get("chat_preview").addAll(chatPreview(classes));
         found.get("chat_preview_size").addAll(chatPreviewSize(classes));
+        found.get("chat_bar_plus_menu").addAll(chatBarPlusMenu(classes));
         found.get("landscape_lock").addAll(portraitLock(classes));
         found.get("landscape_media").addAll(mediaOrientation(classes));
         found.get("blocked_list_pictures").addAll(blockedListPictures(classes));
@@ -113,13 +138,17 @@ final class Controls {
         found.get("floating_tab_bar").addAll(tabBarBuilders(classes, true));
         found.get("tab_bar_overlay").addAll(tabBarBuilders(classes, false));
         found.get("tab_bar_scroll_away").addAll(tabBarScrollAway(classes));
+        found.get("tab_swipe").addAll(tabSwipe(classes));
+        found.get("floating_pill").addAll(floatingPill(classes));
         found.get("avatar_shape").addAll(avatarShape(classes));
         found.get("story_ring").addAll(storyRing(classes));
         found.get("quiet_call_ring").addAll(quietCallRing(classes));
         found.get("quiet_call_notification").addAll(quietCallNotification(classes));
+        found.get("quiet_mode").addAll(quietModeNotify(classes));
         found.get("car_messages").addAll(carMessages(classes));
         found.get("car_extension_gate").addAll(carExtensionGate(classes));
         found.get("local_chat_search").addAll(localChatSearch(classes));
+        found.get("local_read").addAll(localRead(classes));
         found.get("call_recording").addAll(callRecording(classes));
         found.get("home_header").addAll(homeHeader(classes));
         var markRead = markReadButton(classes);
@@ -137,10 +166,12 @@ final class Controls {
             found.get("message_log_button").add(logButton.get(0));
             found.get("message_log_click").add(logButton.get(1));
         }
-        found.get("app_theme_pick").addAll(appThemePick(classes));
         found.get("auto_reply").addAll(messageLogHooks(classes));
         found.get("unsent_recall").addAll(unsentRecall(classes));
         found.get("unsent_clear").addAll(unsentClear(classes));
+        found.get("message_log_media").addAll(messageLogMedia(classes));
+        found.get("message_log_lookup").addAll(messageLogLookup(classes));
+        found.get("message_log_prefetch").addAll(messageLogPrefetch(classes));
         found.get("quiet_log_check").addAll(quietLogCheck(classes));
         found.get("quiet_log_drop").addAll(quietLogDrop(classes));
         found.get("chat_channel_keep").addAll(chatChannelKeep(classes));
@@ -149,10 +180,13 @@ final class Controls {
         found.get("external_gallery").addAll(externalGalleryHooks(classes, stringTables));
         found.get("gallery_temp_file").addAll(galleryTempFileHooks(classes));
         found.get("gallery_to_chat").addAll(galleryToChatHooks(classes));
+        found.get("paste_photo").addAll(pastePhotoHooks(classes));
         found.get("instant_gallery").addAll(instantGallery(classes));
+        found.get("view_once_anywhere").addAll(viewOnceAnywhere(classes));
         found.get("special_contacts").addAll(specialContacts(classes));
         found.get("menu_blur").addAll(menuBlur(classes));
         found.get("chat_head_video").addAll(chatHeadVideo(classes));
+        found.get("groot_texture_view").addAll(grootTexture(classes));
         var callButtonBuilders = callButtonBuilt(classes, stringTables);
         found.get("call_button_built").addAll(callButtonBuilders);
         found.get("hide_call_lists").addAll(callButtonLists(classes, callButtonBuilders));
@@ -164,8 +198,14 @@ final class Controls {
             boolean candidate = (EPHEMERAL_VIEWER.equals(cls.getType()) && (EPHEMERAL_DIALOGS.contains(method.getName()) || "onResume".equals(method.getName()))) ||
                 (QUICKSNAP_VIEWER.equals(cls.getType()) && "onCreateView".equals(method.getName()));
             if (!candidate) continue;
-            if (screenshotViewerSites(method).isEmpty()) changedViewer = true;
-            else found.get("screenshot_viewers").add(method);
+            // 588's Quicksnap viewer hands its window to a helper, whose addFlags is the site.
+            String helperId = QUICKSNAP_VIEWER.equals(cls.getType()) ? quicksnapSecureHelper(method) : null;
+            Method helper = null;
+            if (helperId != null) for (var owner : classes) if (owner.getType().equals(helperId.substring(0, helperId.indexOf("->"))))
+                for (var m : owner.getMethods()) if (hookId(m).equals(helperId)) helper = m;
+            var viewer = helperId != null ? helper : method;
+            if (viewer == null || screenshotViewerSites(viewer).isEmpty()) changedViewer = true;
+            else found.get("screenshot_viewers").add(viewer);
         }
         if (changedViewer) found.get("screenshot_viewers").clear();
         var jewelCandidates = new ArrayList<Map.Entry<Method, Set<String>>>();
@@ -211,8 +251,10 @@ final class Controls {
             }
         }
 
-        String msgTextGetterName = "", msgIdGetterName = "", msgIsUnsentGetterName = "";
-        String rawText = "", rawId = "", rawUnsent = "";
+        String msgTextGetterName = "", msgIdGetterName = "", msgIsUnsentGetterName = "", msgOtidGetterName = "", msgRowInterface = "";
+        String msgTimestampGetterName = "", msgSenderGetterName = "", msgContentTypeGetterName = "", msgContentSubtypeGetterName = "";
+        String rawText = "", rawId = "", rawUnsent = "", rawOtid = "", rawTimestamp = "", rawSender = "", rawContentType = "";
+        String rawContentSubtype = "";
         outer:
         for (var cls : classes) {
             for (var m : cls.getMethods()) {
@@ -238,8 +280,13 @@ final class Controls {
                     } else if (ref instanceof StringReference sr && lastRef != null) {
                         switch (sr.getString()) {
                             case "text=" -> { if ("Ljava/lang/String;".equals(lastRef.getReturnType())) { rawText = lastRef.getName(); lastRef = null; } }
+                            case "offline_threading_id=" -> { if ("Ljava/lang/String;".equals(lastRef.getReturnType())) { rawOtid = lastRef.getName(); lastRef = null; } }
                             case "message_id=" -> { if ("Ljava/lang/String;".equals(lastRef.getReturnType())) { rawId = lastRef.getName(); lastRef = null; } }
                             case "is_unsent=" -> { if ("Z".equals(lastRef.getReturnType())) { rawUnsent = lastRef.getName(); lastRef = null; } }
+                            case "timestamp_ms=" -> { if ("J".equals(lastRef.getReturnType())) { rawTimestamp = lastRef.getName(); lastRef = null; } }
+                            case "sender_id=" -> { if ("J".equals(lastRef.getReturnType())) { rawSender = lastRef.getName(); lastRef = null; } }
+                            case "message_content_type=" -> { if ("I".equals(lastRef.getReturnType())) { rawContentType = lastRef.getName(); lastRef = null; } }
+                            case "message_content_subtype=" -> { if ("I".equals(lastRef.getReturnType())) { rawContentSubtype = lastRef.getName(); lastRef = null; } }
                         }
                     }
                 }
@@ -251,6 +298,7 @@ final class Controls {
             msgTextGetterName = rawText;
             msgIdGetterName = rawId;
             msgIsUnsentGetterName = rawUnsent;
+            msgOtidGetterName = rawOtid;
             for (var wCls : classes) {
                 if (!AccessFlags.ABSTRACT.isSet(wCls.getAccessFlags())) continue;
                 if (wCls.getInterfaces().size() != 1) continue;
@@ -269,20 +317,17 @@ final class Controls {
                 msgTextGetterName = resolveWrapper(wCls, rawText, "Ljava/lang/String;");
                 msgIdGetterName = resolveWrapper(wCls, rawId, "Ljava/lang/String;");
                 msgIsUnsentGetterName = resolveWrapper(wCls, rawUnsent, "Z");
+                if (!rawOtid.isEmpty()) msgOtidGetterName = resolveWrapper(wCls, rawOtid, "Ljava/lang/String;");
+                if (!rawTimestamp.isEmpty()) msgTimestampGetterName = resolveWrapper(wCls, rawTimestamp, "J");
+                if (!rawSender.isEmpty()) msgSenderGetterName = resolveWrapper(wCls, rawSender, "J");
+                if (!rawContentType.isEmpty()) msgContentTypeGetterName = resolveWrapper(wCls, rawContentType, "I");
+                if (!rawContentSubtype.isEmpty()) msgContentSubtypeGetterName = resolveWrapper(wCls, rawContentSubtype, "I");
+                msgRowInterface = wCls.getInterfaces().get(0);
                 break;
             }
         }
-
-        // The app icon manager maps "default" to the start screen and every other icon to a LauncherAlias.
-        var appIconManagers = new HashSet<String>();
-        for (var cls : classes) for (var m : cls.getMethods()) {
-            if (!"<clinit>".equals(m.getName()) || m.getImplementation() == null) continue;
-            var literals = new HashSet<String>();
-            for (var i : m.getImplementation().getInstructions())
-                if (i instanceof ReferenceInstruction ri && ri.getReference() instanceof StringReference sr) literals.add(sr.getString());
-            if (literals.contains("com.facebook.orca.auth.StartScreenActivity") &&
-                literals.stream().anyMatch(s -> s.startsWith("com.facebook.orca.LauncherAlias"))) appIconManagers.add(cls.getType());
-        }
+        var cqlRowGetters = List.of(Map.entry(msgOtidGetterName, "Ljava/lang/String;"), Map.entry(msgTimestampGetterName, "J"),
+            Map.entry(msgSenderGetterName, "J"), Map.entry(msgContentTypeGetterName, "I"), Map.entry(msgContentSubtypeGetterName, "I"));
 
         for (var cls : classes) {
             String original = null;
@@ -329,20 +374,6 @@ final class Controls {
                 // stories
                 if (gate && strings.contains("com.facebook.messaging.friendsinboxunit.plugins.inboxunit.FriendsInboxUnitKillSwitch")) {
                     found.get("stories").add(method);
-                }
-
-                // app_icons: the icon manager's subscription benefit checks, a static one on the session and, in 586,
-                // an instance one that also reads a Context
-                if (appIconManagers.contains(cls.getType()) && "Z".equals(method.getReturnType()) &&
-                    paramTypes.equals(isStatic ? List.of(BUBBLE_SESSION) : List.of("Landroid/content/Context;", BUBBLE_SESSION)) &&
-                    strings.contains("CUSTOM_APP_ICON")) {
-                    found.get("app_icons").add(method);
-                }
-
-                // app_themes: the one static benefit check on the session for paid themes; the generic lookup takes a String
-                if (isStatic && "Z".equals(method.getReturnType()) && paramTypes.equals(List.of(BUBBLE_SESSION)) &&
-                    strings.contains("CUSTOM_APP_THEME")) {
-                    found.get("app_themes").add(method);
                 }
 
                 // facebook, and facebook_profile for a gate that builds only the chat details Profile button
@@ -402,6 +433,24 @@ final class Controls {
                 if ("Z".equals(method.getReturnType()) && MESSENGER_BROWSER_LAUNCHER.equals(cls.getType()) && !isStatic &&
                     paramTypes.equals(List.of("Landroid/net/Uri;", BUBBLE_SESSION))) {
                     found.get("browser").add(method);
+                }
+
+                // link_player: the message handler's opener, then the launcher's two own void entries, one of them
+                // static on every tested build, Instagram's link launcher, and the Bloks open-URL action whose one
+                // external launch block takes a card's TikTok link out of Messenger (#246). Mirrors LinkPlayer.kt.
+                if ("V".equals(method.getReturnType())) {
+                    boolean chatOpen = paramTypes.size() == 7 && paramTypes.get(6).startsWith("L") &&
+                        paramTypes.subList(0, 6).equals(List.of("Landroid/content/Context;", "Landroid/net/Uri;",
+                            "Landroid/net/Uri;", BUBBLE_SESSION, MENU_MESSAGE, THREAD_KEY));
+                    boolean launch = MESSENGER_BROWSER_LAUNCHER.equals(cls.getType()) && paramTypes.size() == 5 &&
+                        paramTypes.subList(0, 3).equals(List.of("Landroid/content/Context;", "Landroid/net/Uri;", BUBBLE_SESSION)) &&
+                        paramTypes.get(3).startsWith("L") && paramTypes.get(4).startsWith("L");
+                    boolean instagramLaunch = !isStatic && paramTypes.equals(List.of("Landroid/content/Context;", "Landroid/net/Uri;")) &&
+                        strings.contains("InstagramLinkLauncher") && strings.contains("com.instagram.android");
+                    boolean bloksOpen = !isStatic && paramTypes.size() == 3 && "Landroid/content/Context;".equals(paramTypes.get(0)) &&
+                        paramTypes.get(1).startsWith("L") && "Ljava/lang/Integer;".equals(paramTypes.get(2)) &&
+                        strings.contains(BLOKS_OPEN_URL_ACTION) && bloksLinkLaunchStart(method) >= 0;
+                    if (chatOpen || launch || instagramLaunch || bloksOpen) found.get("link_player").add(method);
                 }
 
                 // people_jewel, kept once discovery knows the preference getter. It takes the suggestions logger, then its owner.
@@ -489,10 +538,46 @@ final class Controls {
                     }
                 }
 
+                // Encrypted chats' rows come straight from a CQL result set and take both unsent hooks too.
+                if (paramTypes.equals(List.of("I")) && isCqlRow(cls, msgRowInterface, cqlRowGetters)) {
+                    if (!msgTextGetterName.isEmpty() && method.getName().equals(msgTextGetterName) &&
+                        "Ljava/lang/String;".equals(method.getReturnType())) found.get("unsent_indicator").add(method);
+                    if (!msgIsUnsentGetterName.isEmpty() && method.getName().equals(msgIsUnsentGetterName) &&
+                        "Z".equals(method.getReturnType())) found.get("delta_unsent").add(method);
+                }
+
                 // ai_search
                 if ("Z".equals(method.getReturnType()) && !isStatic && paramTypes.isEmpty() &&
                     strings.stream().anyMatch(s -> s.contains("SearchAiagentImplementationsKillSwitch"))) {
                     found.get("ai_search").add(method);
+                }
+
+                // appear_offline: the msys self-report, the one method on the presence manager that takes a boolean and
+                // writes the mailbox trace while reporting it
+                if ("Lcom/facebook/presence/DefaultPresenceManager;".equals(cls.getType()) && "V".equals(method.getReturnType()) &&
+                    !isStatic && paramTypes.equals(List.of("Z")) && strings.contains("UnifiedPresenceMailboxImpl.reportUserStatus")) {
+                    found.get("appear_offline").add(method);
+                }
+                // and the two other ways 588 reports it (#243): the msys presence plugin's updateAppState dispatcher, and
+                // the full constructor of the gateway stream's write request
+                if ("V".equals(method.getReturnType()) && !isStatic && paramTypes.equals(List.of("Z")) &&
+                    strings.contains("updateAppState") &&
+                    strings.contains("messaging.presence.msyswritepath.msyspresenceupdate.MsysPresenceUpdateImplementation")) {
+                    found.get("appear_offline").add(method);
+                }
+                if ("Lcom/facebook/presence/model/upi/PresenceWriteRequest;".equals(cls.getType()) && "<init>".equals(method.getName()) &&
+                    paramTypes.equals(List.of("Lcom/facebook/presence/model/upi/AppState;",
+                        "Lcom/facebook/presence/model/upi/PresencePollingMode;", "Lcom/facebook/presence/model/upi/PresenceStatus;",
+                        "Lcom/facebook/presence/model/upi/PresenceWriteRequestType;", "Ljava/lang/Long;", "Ljava/lang/String;"))) {
+                    found.get("appear_offline").add(method);
+                }
+
+                // availability_setting: each legacy MQTT publisher that puts the foreground availability flag in the
+                // client settings it sends
+                if ("V".equals(method.getReturnType()) && !isStatic && paramTypes.size() == 2 &&
+                    "Lcom/facebook/prefs/shared/FbSharedPreferences;".equals(paramTypes.get(0)) &&
+                    strings.contains("make_user_available_when_in_foreground") && strings.contains("/set_client_settings")) {
+                    found.get("availability_setting").add(method);
                 }
 
                 // original_photo: the encrypted-chat photo transcoder's entry points, its config and its Java decode, named the same in every build
@@ -552,11 +637,18 @@ final class Controls {
                     if ("M4TabNavigationFragment".equals(original)) found.get("chat_inbox").add(method);
                 }
 
-                // chat_jump: the chat fragment's own onViewCreated, where the chat first has a view. Mirrors ChatJump.kt.
+                // chat_jump, secure_chat, invisible_buttons, ios_bars, chat_bar_plus and pinned_bar: the chat
+                // fragment's own onViewCreated, where the chat first has a view. Mirrors ChatJump.kt, SecureChat.kt,
+                // InvisibleButtons.kt, IosBars.kt, ChatBarPlus.kt and PinnedBar.kt, which all inject there.
                 if ("MsysThreadViewFragment".equals(original) && !isStatic && "onViewCreated".equals(method.getName()) &&
                     "V".equals(method.getReturnType()) && paramTypes.equals(List.of("Landroid/view/View;", "Landroid/os/Bundle;")) &&
                     method.getImplementation() != null) {
                     found.get("chat_jump").add(method);
+                    found.get("secure_chat").add(method);
+                    found.get("invisible_buttons").add(method);
+                    found.get("ios_bars").add(method);
+                    found.get("chat_bar_plus").add(method);
+                    found.get("pinned_bar").add(method);
                 }
 
                 // chat_legacy: the chat fragment on Messenger's older route, which loads its own animation
@@ -575,6 +667,13 @@ final class Controls {
                 if (isStatic && "Z".equals(method.getReturnType()) && paramTypes.equals(List.of(cls.getType())) &&
                     refs.stream().anyMatch(r -> storyCardKeys.contains(r.toString()))) {
                     found.get("growth_story_card").add(method);
+                }
+
+                // growth_active_status: the upsell check the chat header's Turn on active status line waits on
+                if (isStatic && "Z".equals(method.getReturnType()) && paramTypes.size() == 2 &&
+                    "Lcom/facebook/auth/usersession/FbUserSession;".equals(paramTypes.get(0)) &&
+                    strings.contains("an_upsell_thread_header_dismiss_count")) {
+                    found.get("growth_active_status").add(method);
                 }
 
                 // people_tab: the People tab suggestion handler handing its list and filter map to the tab
@@ -713,6 +812,85 @@ final class Controls {
             if (methods != null && methods.stream().anyMatch(m -> !hasLocal(m) &&
                 (!"ad_events".equals(key) || AccessFlags.STATIC.isSet(m.getAccessFlags())))) methods.clear();
         }
+        var profileMenus = profileMenuItems(classes);
+        found.get("profile_menu_items").addAll(profileMenus);
+        found.get("remove_contact").addAll(removeContact(classes));
+        found.get("unsend_more").addAll(unsendMore(classes));
+        found.get("profile_menu_call").addAll(profileMenuCalls(classes, profileMenus, stringTables));
+        found.get("refresh_rate").addAll(refreshRate(classes));
+        found.get("story_row_size").addAll(refreshRate(classes));
+        found.get("mark_read_locally").addAll(markReadLocally(classes));
+        found.get("unread_badge").addAll(unreadBadge(classes));
+        found.get("confirm_strangers").addAll(confirmStrangers(classes));
+        found.get("hide_call_games").addAll(callGames(classes));
+        found.get("bubble_keyboard").addAll(bubbleKeyboard(classes));
+        for (var selectAll : selectAllChats(classes).entrySet()) found.get(selectAll.getKey()).addAll(selectAll.getValue());
         return found;
+    }
+
+    /** The name the Bloks open-URL action checks its link under, as LinkPlayer.kt's BLOKS_OPEN_URL. */
+    static final String BLOKS_OPEN_URL_ACTION = "com.facebook.bloks.messenger.implementations.plugins.core.openurl.BloksOpenURLImplementation";
+
+    /** LinkPlayer.kt's bloksLaunchSite: the start of the action's one external launch block, or -1 for none or several. */
+    static int bloksLinkLaunchStart(Method method) {
+        var code = instructions(method);
+        var starts = new ArrayList<Integer>();
+        for (int start : new TreeSet<>(mediaTargets(method))) if (start >= 0 && bloksLinkLaunchFrom(code, start)) starts.add(start);
+        return starts.size() == 1 ? starts.get(0) : -1;
+    }
+
+    /** LinkPlayer.kt's intentFromLink: the link's register and the intent's for the intent built at [start], or null. */
+    static int[] bloksLinkIntent(List<Instruction> code, int start) {
+        if (start + 1 >= code.size()) return null;
+        var first = code.get(start);
+        if (first.getOpcode() == Opcode.NEW_INSTANCE) {
+            if (!(((ReferenceInstruction) first).getReference() instanceof TypeReference type) ||
+                !"Landroid/content/Intent;".equals(type.getType())) return null;
+            int intent = ((OneRegisterInstruction) first).getRegisterA();
+            if (!(code.get(start + 1) instanceof FiveRegisterInstruction built) || built.getOpcode() != Opcode.INVOKE_DIRECT ||
+                !"Landroid/content/Intent;-><init>(Ljava/lang/String;Landroid/net/Uri;)V".equals(String.valueOf(((ReferenceInstruction) built).getReference())) ||
+                built.getRegisterCount() != 3 || built.getRegisterC() != intent) return null;
+            return new int[] {built.getRegisterE(), intent};
+        }
+        if (first.getOpcode() != Opcode.INVOKE_STATIC || !(((ReferenceInstruction) first).getReference() instanceof MethodReference call) ||
+            !"Landroid/content/Intent;".equals(call.getReturnType()) ||
+            !call.getParameterTypes().stream().map(CharSequence::toString).toList().equals(List.of("Landroid/net/Uri;", "Ljava/lang/String;"))) return null;
+        if (code.get(start + 1).getOpcode() != Opcode.MOVE_RESULT_OBJECT) return null;
+        int intent = ((OneRegisterInstruction) code.get(start + 1)).getRegisterA();
+        var args = (FiveRegisterInstruction) first;
+        if (intent == args.getRegisterC() || intent == args.getRegisterD()) return null;
+        return new int[] {args.getRegisterC(), intent};
+    }
+
+    /** LinkPlayer.kt's bloksLaunchFrom: a VIEW intent from the link, two categories, then the launch, gotos followed. */
+    static boolean bloksLinkLaunchFrom(List<Instruction> code, int start) {
+        var intent = bloksLinkIntent(code, start);
+        if (intent == null) return false;
+        var written = new HashSet<Integer>();
+        int categories = 0, at = start;
+        for (int step = 0; step < 40; step++) {
+            if (at < 0 || at >= code.size()) return false;
+            var i = code.get(at);
+            var op = i.getOpcode();
+            MethodReference call = i instanceof ReferenceInstruction r && r.getReference() instanceof MethodReference m ? m : null;
+            if (op == Opcode.INVOKE_VIRTUAL && call != null && "Z".equals(call.getReturnType()) &&
+                call.getParameterTypes().stream().map(CharSequence::toString).toList().equals(List.of("Landroid/content/Context;", "Landroid/content/Intent;"))) {
+                int screen = ((FiveRegisterInstruction) i).getRegisterD();
+                return categories == 2 && !written.contains(screen) && screen <= 15 && intent[0] <= 15;
+            }
+            if (op == Opcode.GOTO || op == Opcode.GOTO_16 || op == Opcode.GOTO_32) {
+                at = mediaTarget(code, at);
+                continue;
+            }
+            if (op == Opcode.RETURN_VOID || op == Opcode.RETURN || op == Opcode.RETURN_WIDE || op == Opcode.RETURN_OBJECT || op == Opcode.THROW) return false;
+            if (i instanceof OffsetInstruction && op != Opcode.FILL_ARRAY_DATA) return false;
+            if (call != null && "Landroid/content/Intent;->addCategory(Ljava/lang/String;)Landroid/content/Intent;".equals(call.toString())) categories++;
+            if (op.setsRegister() && i instanceof OneRegisterInstruction one) {
+                written.add(one.getRegisterA());
+                if (op.setsWideRegister()) written.add(one.getRegisterA() + 1);
+            }
+            at++;
+        }
+        return false;
     }
 }

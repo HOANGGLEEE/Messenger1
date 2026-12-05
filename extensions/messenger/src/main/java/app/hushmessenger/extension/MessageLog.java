@@ -36,8 +36,8 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /**
  * A local log of the messages that reached a notification, kept so an unsend can't take them back. It's the only way to
- * keep an end-to-end encrypted chat's message past the notification, which is as far as "Keep unsent messages" reaches
- * there. The file and its key stay on the phone, and the key lives in the Android keystore, so nothing here leaves the
+ * keep an end-to-end encrypted chat's message past a Messenger restart, since "Keep unsent messages" holds the words of
+ * an encrypted chat's rows in memory only. The file and its key stay on the phone, and the key lives in the Android keystore, so nothing here leaves the
  * device and clearing the log throws the key away with it. Writing happens off Messenger's notification thread, and any failure is swallowed into the control's
  * hook-error record the way the other controls handle theirs. When the sender unsends a logged message, its entry is
  * marked Unsent, found by Messenger's id for it or by the notification that showed it.
@@ -49,14 +49,23 @@ import javax.crypto.spec.GCMParameterSpec;
  * Download/Messenger right before it's removed. That file isn't encrypted, so the switch starts off.
  *
  * A photo or other attachment has no text of its own, so it's logged with what its notification line said, and with the
- * picture Messenger put on that line when there is one ({@link MessageLogMedia}). Names picked for chats in the log's
- * screen sit in a file of their own, sealed with the same key, so a clear takes them along.
+ * picture Messenger put on that line when there is one ({@link MessageLogMedia}). A photo at the size it was sent, a
+ * video and a voice message's clip are fetched as the message is logged, with {@link #KEEP_PHOTOS},
+ * {@link #KEEP_VIDEOS} or {@link #KEEP_VOICE} on ({@link MessageLogAttachment}). Names picked for chats in the log's screen sit in a file of their own, sealed with the
+ * same key, so a clear takes them along. So do the faces the notifications showed for each chat and sender
+ * ({@link MessageLogFaces}).
  */
 public final class MessageLog {
     private MessageLog() {}
 
     static final String KEY = "message_log";
     static final String SAVE_EXPIRING = "message_log_save_expiring";
+    /** Fetch a voice message's clip as it's logged, so an unsend before the first play can't take it. */
+    static final String KEEP_VOICE = "message_log_keep_voice";
+    /** Fetch a photo at the size it was sent as it's logged, rather than keeping the notification's preview of it. */
+    static final String KEEP_PHOTOS = "message_log_keep_photos";
+    /** Fetch a video as it's logged, so an unsend before it's opened can't take it. */
+    static final String KEEP_VIDEOS = "message_log_keep_videos";
     static final String FILE = "hush_message_log.bin";
     static final String DAMAGED = FILE + ".damaged";
     static final String KEY_ALIAS = "hushmessenger_message_log";
@@ -115,6 +124,16 @@ public final class MessageLog {
     static final long RETRY_MS = 30_000, RETRY_MAX_MS = 30L * 60 * 1000;
     /** Sets up the write that follows a failed one. Tests take the delay here instead. */
     static java.util.function.LongConsumer retryLater = delay -> WRITER.schedule(MessageLog::retry, delay, TimeUnit.MILLISECONDS);
+    /**
+     * Sets up the write {@link #NAME_DELAY_MS} after a message is queued. Tests that write by calling {@link #drain}
+     * themselves take it here, or one test's write lands on the log's own thread in the middle of a later one.
+     */
+    static Runnable drainSoon = () -> WRITER.schedule(MessageLog::drain, NAME_DELAY_MS, TimeUnit.MILLISECONDS);
+
+    /** Runs [task] on the log's own thread after [delayMs], for media that has to be asked for again later. */
+    static void runLater(Runnable task, long delayMs) {
+        WRITER.schedule(task, delayMs, TimeUnit.MILLISECONDS);
+    }
     /** Whether that write is set up, and how many writes failed in a row. Guarded by PENDING. */
     private static boolean retryScheduled;
     private static int failedWrites;
@@ -122,6 +141,8 @@ public final class MessageLog {
     private static final LinkedHashMap<String, Long> RECENT = new LinkedHashMap<>();
     /** Sender and group name auto reply read before answering, by chat and message id. Guarded by itself. */
     static final LinkedHashMap<String, String[]> NOTED = new LinkedHashMap<>();
+    /** The faces on the notification auto reply read, by the same key as NOTED. Guarded by NOTED. */
+    private static final LinkedHashMap<String, MessageLogFaces.Found> NOTED_FACES = new LinkedHashMap<>();
 
     /**
      * One stored message. The thread is Messenger's key for the chat, used only to group and match entries. The sender
@@ -137,10 +158,23 @@ public final class MessageLog {
         final String id;
         /** The sender unsent the message after it was logged. */
         public final boolean unsent;
-        /** A photo, sticker or other attachment. Its text is what the notification said about it, empty when none did. */
+        /**
+         * A photo, sticker, share or other attachment. Its text is the address a share linked to, else what the
+         * notification said about it, empty when none did.
+         */
         public final boolean attachment;
-        /** The kept picture's name in {@link MessageLogMedia}, empty when the notification showed none. */
+        /** The kept picture's or clip's name in {@link MessageLogMedia}, empty when nothing was kept. */
         final String media;
+        /**
+         * What that file is: empty for a picture, {@link MessageLogAttachment#AUDIO} for a voice clip,
+         * {@link MessageLogAttachment#VIDEO} for a video.
+         */
+        public final String mediaType;
+        /**
+         * The address the message shared, held only until the write has named the entry, then put in its words by
+         * {@link #linked}. Empty when it shared none. Never stored on its own.
+         */
+        final String link;
         Entry(long time, String thread, String text) {
             this(time, thread, text, "", "");
         }
@@ -154,6 +188,14 @@ public final class MessageLog {
             this(time, thread, text, sender, chat, id, unsent, false, "");
         }
         Entry(long time, String thread, String text, String sender, String chat, String id, boolean unsent, boolean attachment, String media) {
+            this(time, thread, text, sender, chat, id, unsent, attachment, media, "");
+        }
+        Entry(long time, String thread, String text, String sender, String chat, String id, boolean unsent, boolean attachment,
+            String media, String mediaType) {
+            this(time, thread, text, sender, chat, id, unsent, attachment, media, mediaType, "");
+        }
+        Entry(long time, String thread, String text, String sender, String chat, String id, boolean unsent, boolean attachment,
+            String media, String mediaType, String link) {
             this.time = time;
             this.thread = thread;
             this.text = text;
@@ -163,10 +205,36 @@ public final class MessageLog {
             this.unsent = unsent;
             this.attachment = attachment;
             this.media = media == null ? "" : media;
+            this.mediaType = mediaType == null ? "" : mediaType;
+            this.link = link == null ? "" : link;
         }
 
         Entry markedUnsent() {
-            return new Entry(time, thread, text, sender, chat, id, true, attachment, media);
+            return new Entry(time, thread, text, sender, chat, id, true, attachment, media, mediaType, link);
+        }
+
+        /** The same message pointed at the file [name], which holds a [kind]. */
+        Entry withMedia(String name, String kind) {
+            return new Entry(time, thread, text, sender, chat, id, unsent, attachment, name, kind, link);
+        }
+
+        /**
+         * The same message as an attachment pointed at [name], keeping the words its notification gave it ("Sent a
+         * photo"). Messenger's attachment lookup found its file after the message came in with words only (#239).
+         */
+        Entry asAttachment(String name, String kind) {
+            return new Entry(time, thread, text, sender, chat, id, unsent, true, name, kind, link);
+        }
+
+        /**
+         * The same message with the address it shared put in its words: in place of what the notification said about a
+         * message with no words of its own, on a line under the words otherwise. The write calls it once naming is done,
+         * since naming matches the words alone against the notification's lines.
+         */
+        Entry linked() {
+            if (link.isEmpty()) return this;
+            return new Entry(time, thread, MessageLogLink.joined(attachment ? "" : text, link), sender, chat, id, unsent, attachment,
+                media, mediaType);
         }
     }
 
@@ -199,46 +267,21 @@ public final class MessageLog {
      * one write on the log's own thread takes everything queued, so a burst of notifications costs one rewrite.
      */
     static void record(String text, String thread, String id) {
-        // The write waits a moment so Messenger has posted the notification the sender's name is read from.
-        if (queue(text, thread, id)) WRITER.schedule(MessageLog::drain, NAME_DELAY_MS, TimeUnit.MILLISECONDS);
+        record(text, thread, id, null, null);
     }
 
-    /** The native notification preview loader supplies a message ID and its finished local image file. */
-    static void recordImage(String id, String thread, File file) {
-        if (!Settings.wouldUse(KEY) || id == null || id.isEmpty() || thread == null || file == null) return;
-        java.io.FileInputStream picture;
-        try { picture = new java.io.FileInputStream(file); }
-        catch (java.io.IOException unreadable) {
-            Settings.hookFailedPrivately(KEY, "Can't open the downloaded notification photo", unreadable);
-            return;
-        }
-        try {
-            WRITER.execute(() -> {
-                try (picture) {
-                    synchronized (LOCK) {
-                        if (!Settings.wouldUse(KEY)) return;
-                        drain();
-                        Context context = Settings.appContext;
-                        if (context == null) return;
-                        List<Entry> entries = load(context);
-                        for (int i = 0; i < entries.size(); i++) {
-                            Entry entry = entries.get(i);
-                            if (!id.equals(entry.id) || !thread.equals(entry.thread) || !entry.media.isEmpty()) continue;
-                            String media = MessageLogMedia.keep(context, thread, id, picture);
-                            if (media.isEmpty()) return;
-                            entries.set(i, new Entry(entry.time, entry.thread, entry.text, entry.sender, entry.chat,
-                                entry.id, entry.unsent, true, media));
-                            save(context, entries);
-                            return;
-                        }
-                    }
-                } catch (Exception failure) {
-                    Settings.hookFailedPrivately(KEY, "Can't keep the downloaded notification photo", failure);
-                }
-            });
-        } catch (RuntimeException rejected) {
-            try { picture.close(); } catch (java.io.IOException ignored) { }
-            Settings.hookFailedPrivately(KEY, "Can't queue the downloaded notification photo", rejected);
+    /**
+     * {@link #record} for a message that came with media at [found] or shared the address [link]. The message is queued
+     * first, so the fetch that follows finds its entry to point at the file.
+     */
+    static void record(String text, String thread, String id, MessageLogAttachment.Found found, String link) {
+        // The write waits a moment so Messenger has posted the notification the sender's name is read from.
+        if (queueShared(text, thread, id, link)) drainSoon.run();
+        if (found != null && id != null && !id.isEmpty()) {
+            MessageLogAttachment.keep(clip(thread == null ? "" : thread, MAX_THREAD_CHARS), clip(id, MAX_ID_CHARS), found);
+        } else if (id != null && !id.isEmpty()) {
+            // An encrypted chat's message from the open sync carries no media, and Messenger's lookup may find some.
+            MessageLogAttachment.waitFor(clip(thread == null ? "" : thread, MAX_THREAD_CHARS), clip(id, MAX_ID_CHARS));
         }
     }
 
@@ -257,14 +300,19 @@ public final class MessageLog {
         return queue(text, thread, null);
     }
 
+    static boolean queue(String text, String thread, String id) {
+        return queueShared(text, thread, id, null);
+    }
+
     /**
      * Returns true when no write is scheduled for the queue yet. A null [text] is a message with no words of its own, a
-     * photo or another attachment, and is queued as one; the write reads what its notification line says about it.
+     * photo or another attachment, and is queued as one; the write reads what its notification line says about it. A
+     * [link] the message shared rides along, and the write puts it in the words once it has named the entry.
      */
-    static boolean queue(String text, String thread, String id) {
+    static boolean queueShared(String text, String thread, String id, String link) {
         long now = System.currentTimeMillis();
         Entry entry = new Entry(now, clip(thread == null ? "" : thread, MAX_THREAD_CHARS), text == null ? "" : clip(text, MAX_TEXT_CHARS), "", "",
-            clip(id == null ? "" : id, MAX_ID_CHARS), false, text == null, "");
+            clip(id == null ? "" : id, MAX_ID_CHARS), false, text == null, "", "", link);
         synchronized (PENDING) {
             if (repeated(entry.thread, entry.id, entry.text, now)) return false;
             if (PENDING.size() >= MAX_QUEUED) PENDING.removeFirst();
@@ -355,17 +403,20 @@ public final class MessageLog {
         }
         synchronized (NOTED) {
             NOTED.clear();
+            NOTED_FACES.clear();
         }
     }
 
     /**
      * Auto reply answers through the chat's notification, and Messenger takes that notification down once the reply goes,
      * often before the log reads the sender's name off it. Auto reply hands the names over just before it answers, keyed
-     * by the message's id so they can only land on that message. Without an id nothing is noted.
+     * by the message's id so they can only land on that message, with the faces the notification shows. Without an id
+     * nothing is noted.
      */
     static void noteNames(String thread, String id, String text, android.app.Notification notification) {
         if (thread == null || id == null || id.isEmpty() || text == null || notification == null || !Settings.wouldUse(KEY)) return;
-        note(thread, id, ChatNotifications.sender(notification, text, thread), ChatNotifications.conversation(notification));
+        String sender = ChatNotifications.sender(notification, text, thread);
+        note(thread, id, sender, ChatNotifications.conversation(notification), MessageLogFaces.find(notification, thread, sender));
     }
 
     /**
@@ -375,10 +426,10 @@ public final class MessageLog {
      */
     static void noteSender(String thread, String id, String sender) {
         if (thread == null || id == null || id.isEmpty() || sender == null || sender.isEmpty() || !Settings.wouldUse(KEY)) return;
-        note(thread, id, sender, null);
+        note(thread, id, sender, null, null);
     }
 
-    private static void note(String thread, String id, String sender, String chat) {
+    private static void note(String thread, String id, String sender, String chat, MessageLogFaces.Found faces) {
         if (sender == null && chat == null) return;
         String key = clip(thread, MAX_THREAD_CHARS) + '\u0000' + clip(id, MAX_ID_CHARS);
         synchronized (NOTED) {
@@ -388,6 +439,9 @@ public final class MessageLog {
                 oldest.next();
                 oldest.remove();
             }
+            NOTED_FACES.remove(key);
+            if (faces != null) NOTED_FACES.put(key, faces);
+            NOTED_FACES.keySet().retainAll(NOTED.keySet());
         }
     }
 
@@ -398,25 +452,20 @@ public final class MessageLog {
      */
     static void markUnsent(String id) {
         if (id == null || id.isEmpty()) return;
-        ChatNotifications.Line shown = null;
+        String[] shown = null;
         try {
-            shown = ChatNotifications.line(Settings.appContext, id);
+            shown = ChatNotifications.showing(Settings.appContext, id);
         } catch (RuntimeException unreadable) {
             // The id alone can still find it.
         }
-        String thread = shown == null ? null : clip(shown.shown.getTag(), MAX_THREAD_CHARS);
-        String text = shown == null || shown.text == null ? null : clip(shown.text, MAX_TEXT_CHARS);
+        String thread = shown == null ? null : clip(shown[0], MAX_THREAD_CHARS);
+        String text = shown == null ? null : clip(shown[1], MAX_TEXT_CHARS);
         String clipped = clip(id, MAX_ID_CHARS);
-        ChatNotifications.Line snapshot = shown;
-        WRITER.execute(() -> markNow(clipped, thread, text, snapshot));
+        WRITER.execute(() -> markNow(clipped, thread, text));
     }
 
     /** Marks the message on the calling thread. Tests use it to skip the background thread. Returns whether it found one. */
     static boolean markNow(String id, String thread, String text) {
-        return markNow(id, thread, text, null);
-    }
-
-    private static boolean markNow(String id, String thread, String text, ChatNotifications.Line snapshot) {
         synchronized (LOCK) {
             synchronized (PENDING) {
                 List<Entry> queued = new ArrayList<>(PENDING);
@@ -432,11 +481,6 @@ public final class MessageLog {
             try {
                 List<Entry> entries = load(context);
                 if (!Boolean.TRUE.equals(markIn(entries, id, thread, text))) return false;
-                for (int i = 0; i < entries.size(); i++) {
-                    Entry entry = entries.get(i);
-                    if (entry.unsent && id.equals(entry.id) && entry.media.isEmpty())
-                        entries.set(i, named(context, entry, snapshot));
-                }
                 save(context, entries);
                 Settings.activeAt.put(KEY, System.currentTimeMillis());
                 return true;
@@ -465,6 +509,65 @@ public final class MessageLog {
         return true;
     }
 
+    /**
+     * Points message [id] in [thread] at the file [name], which holds a [kind]. Called from the thread that fetched the
+     * file and takes the log's own lock, so it can't cross a write, and it takes the message whether it's still waiting
+     * to be written or already stored. Returns whether it found a message with nothing kept for it yet.
+     */
+    static boolean attachNow(String thread, String id, String name, String kind) {
+        return attach(thread, id, name, kind, false);
+    }
+
+    /**
+     * {@link #attachNow} for a file Messenger's attachment lookup found (#239). Its message came in with words only, so
+     * its entry isn't an attachment yet, and it becomes one pointed at the file, with those words kept.
+     */
+    static boolean attachLookedUp(String thread, String id, String name, String kind) {
+        return attach(thread, id, name, kind, true);
+    }
+
+    private static boolean attach(String thread, String id, String name, String kind, boolean lookedUp) {
+        if (thread == null || id == null || id.isEmpty() || name == null || name.isEmpty()) return false;
+        synchronized (LOCK) {
+            synchronized (PENDING) {
+                List<Entry> queued = new ArrayList<>(PENDING);
+                if (attachIn(queued, thread, id, name, kind, lookedUp)) {
+                    PENDING.clear();
+                    PENDING.addAll(queued);
+                    return true;
+                }
+            }
+            Context context = Settings.appContext;
+            if (context == null) return false;
+            try {
+                List<Entry> entries = load(context);
+                if (!attachIn(entries, thread, id, name, kind, lookedUp)) return false;
+                save(context, entries);
+                Settings.activeAt.put(KEY, System.currentTimeMillis());
+                return true;
+            } catch (Throwable failure) {
+                Settings.hookFailedPrivately(KEY, "Can't keep a voice message with its entry", failure);
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Points the newest entry for [id] in [thread] at the file, if it's an attachment with nothing kept for it yet. One
+     * that already has a picture from its notification keeps it, and the file just sealed goes with the next write. A
+     * [lookedUp] file also takes an entry with words only, which becomes an attachment.
+     */
+    private static boolean attachIn(List<Entry> entries, String thread, String id, String name, String kind, boolean lookedUp) {
+        for (int i = entries.size() - 1; i >= 0; i--) {
+            Entry entry = entries.get(i);
+            if (!id.equals(entry.id) || !thread.equals(entry.thread)) continue;
+            if ((!entry.attachment && !lookedUp) || !entry.media.isEmpty()) return false;
+            entries.set(i, entry.attachment ? entry.withMedia(name, kind) : entry.asAttachment(name, kind));
+            return true;
+        }
+        return false;
+    }
+
     static void drain() {
         // Taking the queue under the file lock means a Clear either runs before this (and empties the queue) or after
         // it (and deletes what this wrote). A message that arrived before Clear can't land after it.
@@ -484,7 +587,7 @@ public final class MessageLog {
             try {
                 List<Entry> entries = load(context);
                 List<Entry> withNames = new ArrayList<>(batch.size());
-                for (Entry entry : batch) withNames.add(named(context, entry));
+                for (Entry entry : batch) withNames.add(named(context, entry).linked());
                 // Naming uses up Auto reply's notes, so a failed write retries these with their names.
                 retry = withNames;
                 entries.addAll(withNames);
@@ -539,45 +642,47 @@ public final class MessageLog {
      * the line shows for it and the picture on it.
      */
     static Entry named(Context context, Entry entry) {
-        return named(context, entry, null);
-    }
-
-    private static Entry named(Context context, Entry entry, ChatNotifications.Line snapshot) {
+        if (!entry.sender.isEmpty()) return entry;
         String[] noted = null;
         if (!entry.id.isEmpty()) {
             synchronized (NOTED) {
                 noted = NOTED.remove(entry.thread + '\u0000' + entry.id);
             }
         }
+        MessageLogFaces.Found faces = null;
+        if (!entry.id.isEmpty()) {
+            synchronized (NOTED) {
+                faces = NOTED_FACES.remove(entry.thread + (char) 0 + entry.id);
+            }
+        }
         try {
-            String sender = entry.sender.isEmpty() ? null : entry.sender;
-            String chat = entry.chat.isEmpty() ? null : entry.chat;
+            String sender;
+            String chat;
             String text = entry.text;
             String media = entry.media;
-            ChatNotifications.Line line = snapshot == null ? ChatNotifications.line(context, entry.id) : snapshot;
-            boolean attachment = entry.attachment;
-            if (line != null) {
-                if (text.isEmpty() && line.text != null) text = clip(line.text, MAX_TEXT_CHARS);
-                attachment |= line.picture != null || line.data != null && line.type != null && line.type.startsWith("image/");
-                if (media.isEmpty()) media = MessageLogMedia.keep(context, entry.thread, entry.id, line.data, line.type);
-                if (media.isEmpty()) media = MessageLogMedia.keep(context, entry.thread, entry.id, line.picture);
-            }
+            ChatNotifications.Line line = entry.attachment && noted == null ? ChatNotifications.line(context, entry.id) : null;
             if (noted != null) {
                 sender = noted[0];
                 chat = noted[1];
-            } else if (sender == null && line != null) {
+            } else if (line != null) {
+                if (text.isEmpty() && line.text != null) text = clip(line.text, MAX_TEXT_CHARS);
                 sender = line.sender != null ? line.sender : ChatNotifications.sender(line.shown.getNotification(), text, entry.thread);
                 chat = ChatNotifications.conversation(line.shown.getNotification());
-            } else if (sender == null) {
+                if (media.isEmpty()) media = MessageLogMedia.keep(context, entry.thread, entry.id, line.data, line.type);
+                faces = MessageLogFaces.find(line.shown.getNotification(), entry.thread, sender);
+            } else {
                 android.service.notification.StatusBarNotification shown = ChatNotifications.find(context, entry.thread);
                 if (shown == null) return entry;
                 sender = ChatNotifications.sender(shown.getNotification(), entry.text, entry.thread);
                 chat = ChatNotifications.conversation(shown.getNotification());
+                faces = MessageLogFaces.find(shown.getNotification(), entry.thread, sender);
             }
-            if (sender == null && chat == null && text.equals(entry.text) && media.equals(entry.media)
-                    && attachment == entry.attachment) return entry;
+            // Under the sender's name as the entry keeps it, so the log's screen finds the face by it.
+            MessageLogFaces.keep(context, entry.thread, clip(sender == null ? "" : sender, MAX_NAME_CHARS), faces);
+            if (sender == null && chat == null && text.equals(entry.text) && media.equals(entry.media)) return entry;
             return new Entry(entry.time, entry.thread, text, clip(sender == null ? "" : sender, MAX_NAME_CHARS),
-                clip(chat == null || chat.equals(sender) ? "" : chat, MAX_NAME_CHARS), entry.id, entry.unsent, attachment, media);
+                clip(chat == null || chat.equals(sender) ? "" : chat, MAX_NAME_CHARS), entry.id, entry.unsent, entry.attachment, media,
+                media.equals(entry.media) ? entry.mediaType : "", entry.link);
         } catch (RuntimeException unreadable) {
             return entry;
         }
@@ -781,7 +886,7 @@ public final class MessageLog {
     }
 
     /** Everything the log writes into Messenger's files folder. */
-    private static final String[] FILES = {FILE, FILE + ".tmp", DAMAGED, NAMES, NAMES + ".tmp", MessageLogMedia.DIR};
+    private static final String[] FILES = {FILE, FILE + ".tmp", DAMAGED, NAMES, NAMES + ".tmp", MessageLogMedia.DIR, MessageLogFaces.DIR};
 
     /** Deletes the file, anything set aside and the key, and drops messages still waiting to be written. */
     static boolean clear() {
@@ -797,12 +902,14 @@ public final class MessageLog {
                 if (taken != null) taken.addAll(PENDING);
                 PENDING.clear();
             }
-            // Names Auto reply noted for messages not written yet go with them.
+            // Names Auto reply noted for messages not written yet go with them, and so do their faces.
             synchronized (NOTED) {
                 NOTED.clear();
+                NOTED_FACES.clear();
             }
             if (context != null) {
                 if (!MessageLogMedia.deleteAll(context)) cleared = false;
+                if (!MessageLogFaces.deleteAll(context)) cleared = false;
                 for (String name : FILES) {
                     File file = new File(context.getFilesDir(), name);
                     if (file.exists() && !file.delete()) {
@@ -822,33 +929,37 @@ public final class MessageLog {
         return cleared;
     }
 
-    /** A clear's outcome, with what it took: the messages oldest first, the chats' names and the pictures, opened. */
+    /** A clear's outcome, with what it took: the messages oldest first, the chats' names, the pictures and the faces, opened. */
     static final class Cleared {
         final boolean cleared;
         final List<Entry> removed;
         final Map<String, String> names;
         final Map<String, byte[]> pictures;
+        final Map<String, byte[]> faces;
         Cleared(boolean cleared, List<Entry> removed) {
-            this(cleared, removed, new LinkedHashMap<>(), new LinkedHashMap<>());
+            this(cleared, removed, new LinkedHashMap<>(), new LinkedHashMap<>(), new LinkedHashMap<>());
         }
-        Cleared(boolean cleared, List<Entry> removed, Map<String, String> names, Map<String, byte[]> pictures) {
+        Cleared(boolean cleared, List<Entry> removed, Map<String, String> names, Map<String, byte[]> pictures, Map<String, byte[]> faces) {
             this.cleared = cleared;
             this.removed = removed;
             this.names = names;
             this.pictures = pictures;
+            this.faces = faces;
         }
     }
 
     /**
      * {@link #clear} that hands back what it took, the file's messages then the ones waiting to be written, for the
-     * settings screen's Undo, with the chats' names and the pictures. The copy lives in memory only, and the pictures are
-     * held to MessageLogMedia.MAX_TOTAL_BYTES. A log that can't be read comes back with nothing to put back.
+     * settings screen's Undo, with the chats' names, the pictures and the faces. The copy lives in memory only, and the
+     * pictures are held to MessageLogMedia.MAX_TOTAL_BYTES and the faces to MessageLogFaces.MAX_TOTAL_BYTES. A log that
+     * can't be read comes back with nothing to put back.
      */
     static Cleared clearForUndo() {
         Context context = Settings.appContext;
         List<Entry> removed = new ArrayList<>();
         Map<String, String> names = new LinkedHashMap<>();
         Map<String, byte[]> pictures = new LinkedHashMap<>();
+        Map<String, byte[]> faces = new LinkedHashMap<>();
         synchronized (LOCK) {
             if (context != null) {
                 try {
@@ -861,9 +972,10 @@ public final class MessageLog {
                 }
                 names.putAll(loadNames(context));
                 pictures.putAll(MessageLogMedia.openAll(context, removed));
+                faces.putAll(MessageLogFaces.openAll(context));
             }
             // A message queued while the file was read is taken with the rest, never dropped unseen.
-            return new Cleared(clear(removed), removed, names, pictures);
+            return new Cleared(clear(removed), removed, names, pictures, faces);
         }
     }
 
@@ -882,6 +994,7 @@ public final class MessageLog {
         synchronized (LOCK) {
             try {
                 MessageLogMedia.restore(context, what.pictures);
+                MessageLogFaces.restore(context, what.faces);
                 Map<String, String> names = new LinkedHashMap<>(what.names);
                 names.putAll(loadNames(context));
                 if (!names.isEmpty()) saveNames(context, names);
@@ -989,6 +1102,11 @@ public final class MessageLog {
      * or one its key doesn't open.
      */
     static byte[] open(File file, long max) throws Exception {
+        return open(file, max, vault());
+    }
+
+    /** As {@link #open(File, long)}, sealed with [vault] instead of the log's own. */
+    static byte[] open(File file, long max, Vault vault) throws Exception {
         if (!file.exists()) return null;
         if (file.length() > max) throw new Damaged("too large: " + file.length(), null);
         byte[] blob = readAll(file, max);
@@ -996,7 +1114,7 @@ public final class MessageLog {
         // Shorter than an IV and a tag never reaches the tag check, and the keystore reports it as a size error instead.
         if (blob.length < IV_BYTES + TAG_BITS / 8) throw new Damaged("too short: " + blob.length, null);
         try {
-            return vault().open(blob);
+            return vault.open(blob);
         } catch (AEADBadTagException wrongKey) {
             throw new Damaged("doesn't open", wrongKey);
         }
@@ -1014,8 +1132,8 @@ public final class MessageLog {
         long latest = System.currentTimeMillis() + FUTURE_SLACK_MS;
         for (String line : plain.split("\n", -1)) {
             if (line.isEmpty()) continue;
-            // Logs written before names were kept have three columns, before unsends were marked five, and before
-            // attachments were kept seven.
+            // Logs written before names were kept have three columns, before unsends were marked five, before
+            // attachments were kept seven, and before voice clips were kept eight.
             String[] parts = line.split("\t", -1);
             if (parts.length < 3) continue;
             long time;
@@ -1034,7 +1152,8 @@ public final class MessageLog {
                 parts.length > 5 ? clip(unescape(parts[5]), MAX_ID_CHARS) : "",
                 parts.length > 6 && "1".equals(parts[6]),
                 parts.length > 7 && !parts[7].isEmpty(),
-                parts.length > 7 && !NO_PICTURE.equals(parts[7]) ? clip(unescape(parts[7]), MAX_ID_CHARS) : ""));
+                parts.length > 7 && !NO_PICTURE.equals(parts[7]) ? clip(unescape(parts[7]), MAX_ID_CHARS) : "",
+                parts.length > 8 ? kind(parts[8]) : ""));
         }
         return entries;
     }
@@ -1042,7 +1161,12 @@ public final class MessageLog {
     /** The eighth column of an attachment the notification showed no picture for. */
     private static final String NO_PICTURE = "-";
 
-    /** Writes the whole log, or deletes the file when nothing is left, then drops the pictures no entry keeps. */
+    /** A kind this log knows how to show, else the empty kind, which is the picture every entry before kinds was. */
+    private static String kind(String written) {
+        return MessageLogAttachment.AUDIO.equals(written) || MessageLogAttachment.VIDEO.equals(written) ? written : "";
+    }
+
+    /** Writes the whole log, or deletes the file when nothing is left, then drops the pictures and faces no entry keeps. */
     private static void save(Context context, List<Entry> entries) throws Exception {
         if (entries.isEmpty()) {
             File file = new File(context.getFilesDir(), FILE);
@@ -1051,6 +1175,7 @@ public final class MessageLog {
             write(context, entries);
         }
         MessageLogMedia.tidy(context, entries);
+        MessageLogFaces.tidy(context, entries);
     }
 
     /**
@@ -1065,7 +1190,12 @@ public final class MessageLog {
 
     /** Seals [plain] into [name] in [dir] through a synced temporary file and one atomic move. */
     static void sealInto(File dir, String name, byte[] plain) throws Exception {
-        byte[] blob = vault().seal(plain);
+        sealInto(dir, name, plain, vault());
+    }
+
+    /** As {@link #sealInto(File, String, byte[])}, sealed with [vault] instead of the log's own. */
+    static void sealInto(File dir, String name, byte[] plain, Vault vault) throws Exception {
+        byte[] blob = vault.seal(plain);
         File temp = new File(dir, name + ".tmp");
         try (FileOutputStream out = new FileOutputStream(temp)) {
             out.write(blob);
@@ -1083,8 +1213,10 @@ public final class MessageLog {
     private static String line(Entry entry) {
         String start = entry.time + "\t" + escape(entry.thread) + "\t" + escape(entry.text);
         if (entry.attachment) {
+            // The kind is written only for what isn't a picture, so a log of pictures reads and writes as it always did.
             return start + "\t" + escape(entry.sender) + "\t" + escape(entry.chat) + "\t" + escape(entry.id) + "\t" + (entry.unsent ? "1" : "") +
-                "\t" + (entry.media.isEmpty() ? NO_PICTURE : escape(entry.media)) + "\n";
+                "\t" + (entry.media.isEmpty() ? NO_PICTURE : escape(entry.media)) +
+                (entry.mediaType.isEmpty() ? "" : "\t" + escape(entry.mediaType)) + "\n";
         }
         if (!entry.id.isEmpty() || entry.unsent) {
             return start + "\t" + escape(entry.sender) + "\t" + escape(entry.chat) + "\t" + escape(entry.id) + "\t" + (entry.unsent ? "1" : "") + "\n";
@@ -1134,13 +1266,24 @@ public final class MessageLog {
 
     /** AES-GCM with a 256-bit key the Android keystore holds, so the key never leaves the phone. */
     static final class KeystoreVault implements Vault {
+        /** Which keystore key this seals with. The log's own unless a caller asks for another. */
+        private final String alias;
+
+        KeystoreVault() {
+            this(KEY_ALIAS);
+        }
+
+        KeystoreVault(String alias) {
+            this.alias = alias;
+        }
+
         private SecretKey key() throws Exception {
             KeyStore store = KeyStore.getInstance("AndroidKeyStore");
             store.load(null);
-            KeyStore.Entry entry = store.getEntry(KEY_ALIAS, null);
+            KeyStore.Entry entry = store.getEntry(alias, null);
             if (entry instanceof KeyStore.SecretKeyEntry) return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
             KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-            generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
+            generator.init(new KeyGenParameterSpec.Builder(alias,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
@@ -1171,7 +1314,7 @@ public final class MessageLog {
         @Override public void forget() throws Exception {
             KeyStore store = KeyStore.getInstance("AndroidKeyStore");
             store.load(null);
-            if (store.containsAlias(KEY_ALIAS)) store.deleteEntry(KEY_ALIAS);
+            if (store.containsAlias(alias)) store.deleteEntry(alias);
         }
     }
 }

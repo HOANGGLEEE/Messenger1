@@ -63,14 +63,15 @@ internal fun Method.carExtend(): CarExtend? {
 }
 
 /** The app's only method that writes both car_conversation and android.car.EXTENSIONS, when it has that shape. */
+internal val carBundleWriters = MethodCheck {
+    val conversation = StringMatch(CAR_CONVERSATION)
+    val extensions = StringMatch(CAR_EXTENSIONS)
+    val test: MethodTest = { _, method -> conversation.inCode(method) && extensions.inCode(method) }
+    test
+}
+
 internal fun findCarMessages(classes: Iterable<ClassDef>): List<Method> {
-    val writers = classes.flatMap { cls ->
-        cls.methods.filter { method ->
-            val strings = method.implementation?.instructions?.mapNotNull { it.string() }.orEmpty()
-            CAR_CONVERSATION in strings && CAR_EXTENSIONS in strings
-        }
-    }
-    val writer = writers.singleOrNull() ?: return emptyList()
+    val writer = carBundleWriters.methods(classes).singleOrNull() ?: return emptyList()
     return if (writer.carExtend() != null) listOf(writer) else emptyList()
 }
 
@@ -89,10 +90,10 @@ internal fun MutableMethod.injectCarMessages() {
 /**
  * The message notification builds its car extender only when a server flag says so, right before it logs
  * add_android_auto_extension. Accounts with the flag off never get a car bundle, so the extender's hook above never runs
- * for them and Android Auto shows nothing (#75 again on 586). The flag is as 587 numbers it (586 read 0x0081027700011858).
+ * for them and Android Auto shows nothing (#75 again on 586). The flag is as 588 numbers it (587 read 0x0081027600011849).
  */
 internal const val CAR_EXTENSION_GATE = "car_extension_gate"
-internal const val CAR_EXTENSION_FLAG = 0x0081027600011849L
+internal const val CAR_EXTENSION_FLAG = 0x0081026b0001184aL
 internal const val CAR_EXTENSION_STEP = "add_android_auto_extension"
 internal const val CAR_EXTENSION_CALL = "Lapp/hushmessenger/extension/CarMessages;->carExtension(Z)Z"
 
@@ -129,14 +130,10 @@ internal fun Method.carExtensionGate(): CarGate? {
 }
 
 /** The app's only method that logs add_android_auto_extension, when its flag check has that shape. */
+internal val carExtensionSteps = MethodCheck(loadsString(CAR_EXTENSION_STEP))
+
 internal fun findCarExtensionGate(classes: Iterable<ClassDef>): List<Method> {
-    val carExtensionStep = StringMatch(CAR_EXTENSION_STEP)
-    val steps = classes.flatMap { cls ->
-        cls.methods.filter { method ->
-            method.implementation?.instructions?.any { carExtensionStep.matches((it as? ReferenceInstruction)?.reference) } == true
-        }
-    }
-    val gate = steps.singleOrNull() ?: return emptyList()
+    val gate = carExtensionSteps.methods(classes).singleOrNull() ?: return emptyList()
     return if (gate.carExtensionGate() != null) listOf(gate) else emptyList()
 }
 

@@ -20,6 +20,7 @@ final class SetupSummary {
             .append("\nHost version: ").append(host.versionName == null ? "unknown" : host.versionName)
             .append("\nHost version code: ").append(host.getLongVersionCode())
             .append("\nPatched from: ").append(ProblemReport.patchedFrom(HostScreens.originalBuild(), Settings.preview))
+            .append("\nBundle: ").append(ProblemReport.bundle(BundleKey.SIGNED))
             .append("\nAndroid API: ").append(Build.VERSION.SDK_INT)
             .append("\nPaused: ").append(paused)
             .append("\nSafe mode: ").append(safeMode).append('\n');
@@ -47,7 +48,7 @@ final class SetupSummary {
         String dataDir = context.getApplicationInfo().dataDir;
         summary.append("Analytics stores: ").append(dataDir == null ? "unreadable" : analyticsStores(new java.io.File(dataDir))).append('\n');
         summary.append("Facebook caller checks: ").append(MessengerSignature.callerSummary()).append('\n');
-        summary.append("Notification image data: ").append(ChatNotifications.imageSummary(context)).append('\n');
+        summary.append("Push: ").append(GmsCore.pushRoute(context)).append('\n');
         // Only controls that failed get a line: the exception's class, where it hit HushMessenger's code and when.
         Map<String, String> errors = Settings.lastHookErrors();
         if (!errors.isEmpty()) summary.append("Hook errors:\n");

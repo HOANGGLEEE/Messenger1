@@ -15,9 +15,10 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * The pictures the message log keeps with photo messages: the preview Messenger put on the message's notification line,
- * copied while the notification is still up, sealed with the log's own key, one file per message. A picture goes when
- * its message leaves the log, and the oldest go first once they pass MAX_TOTAL_BYTES. The callers hold the log's lock.
+ * The files the message log keeps with media messages: the preview Messenger put on the message's notification line,
+ * copied while the notification is still up, or whatever {@link MessageLogAttachment} fetched for the message. Each one
+ * is sealed with the log's own key, one file per message. A file goes when its message leaves the log, and the oldest go
+ * first once they pass MAX_TOTAL_BYTES. The callers hold the log's lock.
  */
 final class MessageLogMedia {
     private MessageLogMedia() {}
@@ -25,8 +26,10 @@ final class MessageLogMedia {
     static final String DIR = "hush_message_log_media";
     /** A preview bigger than this isn't kept. Messenger's previews are made for a notification, so they're far smaller. */
     static final int MAX_BYTES = 1024 * 1024;
-    /** All the pictures together. Undo after Clear holds them in memory, so this stays small. */
-    static final long MAX_TOTAL_BYTES = 16L * 1024 * 1024;
+    /** The largest of anything kept here, which is a video. A read past it is a file this log can't have written. */
+    static final int MAX_ANY_BYTES = MessageLogAttachment.MAX_VIDEO_BYTES;
+    /** All the pictures and clips together. Undo after Clear holds them in memory, so this stays within reach. */
+    static final long MAX_TOTAL_BYTES = 32L * 1024 * 1024;
     /** A name is the digest of the message's chat and id, so nothing in it can point outside the folder. */
     private static final Pattern NAME = Pattern.compile("[0-9a-f]{64}");
     /** The sealed copy is the picture plus the nonce and the tag. */
@@ -43,13 +46,18 @@ final class MessageLogMedia {
      */
     static String keep(Context context, String thread, String id, Uri data, String type) {
         if (context == null || data == null || type == null || !type.startsWith("image/") || id == null || id.isEmpty()) return "";
+        String name = MessageLog.digest(thread + '\u0000' + id);
         try {
             byte[] picture;
             try (InputStream in = context.getContentResolver().openInputStream(data)) {
                 if (in == null) return "";
                 picture = readUpTo(in, MAX_BYTES);
             }
-            return store(context, thread, id, picture);
+            if (picture == null || picture.length == 0) return "";
+            File dir = new File(context.getFilesDir(), DIR);
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("can't make " + DIR);
+            MessageLog.sealInto(dir, name, picture);
+            return name;
         } catch (Exception failure) {
             // The words still make it into the log; only the picture is missing.
             Settings.hookFailedPrivately(MessageLog.KEY, "Can't keep a photo in the message log", failure);
@@ -57,54 +65,10 @@ final class MessageLogMedia {
         }
     }
 
-    /** Copies BigPictureStyle's bitmap or icon on the log writer, with the same encrypted storage and byte limit. */
-    static String keep(Context context, String thread, String id, android.os.Parcelable picture) {
-        if (context == null || picture == null || id == null || id.isEmpty()) return "";
-        try {
-            android.graphics.Bitmap bitmap = picture instanceof android.graphics.Bitmap ? (android.graphics.Bitmap) picture : null;
-            if (picture instanceof android.graphics.drawable.Icon) {
-                android.graphics.drawable.Drawable drawable = ((android.graphics.drawable.Icon) picture).loadDrawable(context);
-                if (drawable instanceof android.graphics.drawable.BitmapDrawable)
-                    bitmap = ((android.graphics.drawable.BitmapDrawable) drawable).getBitmap();
-            }
-            if (bitmap == null || bitmap.isRecycled()) return "";
-            ByteArrayOutputStream out = new ByteArrayOutputStream() {
-                @Override public synchronized void write(byte[] bytes, int offset, int length) {
-                    if (length > MAX_BYTES - size()) throw new IllegalStateException("notification picture exceeds byte limit");
-                    super.write(bytes, offset, length);
-                }
-
-                @Override public synchronized void write(int value) {
-                    if (size() >= MAX_BYTES) throw new IllegalStateException("notification picture exceeds byte limit");
-                    super.write(value);
-                }
-            };
-            if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out) || out.size() == 0) return "";
-            return store(context, thread, id, out.toByteArray());
-        } catch (Exception failure) {
-            Settings.hookFailedPrivately(MessageLog.KEY, "Can't keep a notification photo in the message log", failure);
-            return "";
-        }
-    }
-
-    /** The native loader's file is held open until the writer has copied it, even if Messenger deletes its cache entry. */
-    static String keep(Context context, String thread, String id, InputStream input) throws Exception {
-        return store(context, thread, id, readUpTo(input, MAX_BYTES));
-    }
-
-    private static String store(Context context, String thread, String id, byte[] picture) throws Exception {
-        if (picture == null || picture.length == 0 || picture.length > MAX_BYTES) return "";
-        File dir = new File(context.getFilesDir(), DIR);
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("can't make " + DIR);
-        String name = MessageLog.digest(thread + '\u0000' + id);
-        MessageLog.sealInto(dir, name, picture);
-        return name;
-    }
-
-    /** The picture kept under [name], or null when it's gone. */
+    /** The picture or clip kept under [name], or null when it's gone. */
     static byte[] open(Context context, String name) throws Exception {
         File file = file(context, name);
-        return file == null ? null : MessageLog.open(file, MAX_BYTES + SEAL_BYTES);
+        return file == null ? null : MessageLog.open(file, MAX_ANY_BYTES + SEAL_BYTES);
     }
 
     /** The picture kept under [name], decoded no wider than about twice [width] pixels. Null when it's gone or isn't one. */

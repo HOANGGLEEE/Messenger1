@@ -14,6 +14,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction;
+import com.android.tools.smali.dexlib2.iface.instruction.PayloadInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.ThreeRegisterInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.WideLiteralInstruction;
@@ -59,15 +60,15 @@ final class Media {
     static final String QUICKSNAP_VIEWER = "Lcom/facebook/messaging/quicksnap/consumption/viewer/MsgrQuicksnapViewerFragment;";
     static final String WINDOW = "Landroid/view/Window;";
     static final String SET_FLAGS = WINDOW + "->setFlags(II)V", ADD_FLAGS = WINDOW + "->addFlags(I)V";
-    // "Generate AI stickers" as 587 numbers it, as in NativeMediaControls.kt
-    static final int GENERATE_AI_LABEL = 0x7f140566;
+    // "Generate AI stickers" as 588 numbers it, as in NativeMediaControls.kt
+    static final int GENERATE_AI_LABEL = 0x7f14056e;
     // "Generate": the same cell's label when its tap opens the custom, AI and music sticker menu
-    static final int GENERATE_MENU_LABEL = 0x7f141c62;
-    // The same label in 587's armv7 string pack, two resources on
-    static final int GENERATE_MENU_LABEL_ARMV7 = 0x7f141c64;
-    // The viewer's onCreateDialog override in 587, its armv7 build included, and A1M in its other arm64 builds
-    static final Set<String> EPHEMERAL_DIALOGS = Set.of("A1L", "A1M");
-    // The Quicksnap viewer's onCreateView frame in 587: 39 registers, 40 in its armv7 build
+    static final int GENERATE_MENU_LABEL = 0x7f141c71;
+    // The same label in 588's armv7 string pack, two resources on
+    static final int GENERATE_MENU_LABEL_ARMV7 = 0x7f141c73;
+    // The viewer's onCreateDialog override: A1N in 588's arm64 builds, A1L in its armv7 ones
+    static final Set<String> EPHEMERAL_DIALOGS = Set.of("A1N", "A1L");
+    // The Quicksnap viewer's onCreateView frame: 39 registers, 40 in the armv7 builds
     static final Set<Integer> QUICKSNAP_FRAMES = Set.of(39, 40);
 
     static int mediaTarget(List<Instruction> code, int at) {
@@ -98,6 +99,575 @@ final class Media {
             for (var h : b.getExceptionHandlers()) targets.add(offsets.getOrDefault(h.getHandlerCodeAddress(), -1));
         return targets;
     }
+    static final String SEND_CLICKED = "ComposeFragment.onSendClicked";
+    static final String CAPTION_MAP = "Lcom/google/common/collect/ImmutableMap;";
+    static final String CAPTION_STRING = "Ljava/lang/String;";
+
+    /** The compose fragment's own text send, as MediaCaption.kt reads it: static, returns nothing, takes a list last. */
+    static List<String> mediaCaptionSends(Method method) {
+        var sends = new ArrayList<String>();
+        for (var i : instructions(method)) {
+            if (i.getOpcode() != Opcode.INVOKE_STATIC && i.getOpcode() != Opcode.INVOKE_STATIC_RANGE) continue;
+            if (!(i instanceof ReferenceInstruction r) || !(r.getReference() instanceof MethodReference m)) continue;
+            var params = m.getParameterTypes().stream().map(Object::toString).toList();
+            if (!m.getDefiningClass().equals(method.getDefiningClass()) || !"V".equals(m.getReturnType())) continue;
+            if (!params.equals(List.of(method.getDefiningClass(), IMMUTABLE_LIST, CAPTION_MAP, CAPTION_STRING, "Ljava/util/List;"))) continue;
+            var id = m.getName() + "(" + String.join("", params) + ")";
+            if (!sends.contains(id)) sends.add(id);
+        }
+        return sends;
+    }
+
+    static MethodReference captionCall(Instruction i) {
+        return i instanceof ReferenceInstruction r && r.getReference() instanceof MethodReference m ? m : null;
+    }
+
+    static List<Integer> captionRegisters(Instruction i) {
+        var out = new ArrayList<Integer>();
+        if (i instanceof FiveRegisterInstruction f) {
+            int[] all = {f.getRegisterC(), f.getRegisterD(), f.getRegisterE(), f.getRegisterF(), f.getRegisterG()};
+            for (int k = 0; k < f.getRegisterCount(); k++) out.add(all[k]);
+        } else if (i instanceof RegisterRangeInstruction r) {
+            for (int k = 0; k < r.getRegisterCount(); k++) out.add(r.getStartRegister() + k);
+        }
+        return out;
+    }
+
+    static boolean captionWrites(Instruction i, int reg) {
+        return i.getOpcode().setsRegister() && i instanceof OneRegisterInstruction o && o.getRegisterA() == reg;
+    }
+
+    /** The last instruction in front of before, after after, that writes reg. */
+    static Instruction lastCaptionWrite(List<Instruction> code, int reg, int after, int before) {
+        for (int i = before - 1; i > after; i--) if (captionWrites(code.get(i), reg)) return code.get(i);
+        return null;
+    }
+
+    /**
+     * Whether the composer's send ends the way MediaCaption.kt needs: one stock text send with the fragment, null
+     * mentions and text, the empty map and a fresh list, right after the anything-to-send question; one flag branch
+     * onto that question with a goto after it; the plain media send right before the flag, taking the fragment and
+     * ending with a list; one branch past it; nothing branching onto its first instruction or writing the flag or the
+     * fragment inside it; and one direct reader of the typed text. Mirrors MediaCaption.kt.
+     */
+    static String mediaCaptionPlainSend(Method method) {
+        var code = instructions(method);
+        String host = method.getDefiningClass();
+        boolean marked = false;
+        for (var i : code)
+            if ((i.getOpcode() == Opcode.CONST_STRING || i.getOpcode() == Opcode.CONST_STRING_JUMBO) &&
+                i instanceof ReferenceInstruction r && r.getReference() instanceof StringReference s && SEND_CLICKED.equals(s.getString())) marked = true;
+        var sends = mediaCaptionSends(method);
+        if (!marked || sends.size() != 1) return null;
+        int sendAt = -1;
+        for (int i = 0; i < code.size(); i++) {
+            var m = captionCall(code.get(i));
+            if (m == null || !m.getDefiningClass().equals(host) || !"V".equals(m.getReturnType())) continue;
+            var id = m.getName() + "(" + String.join("", m.getParameterTypes().stream().map(Object::toString).toList()) + ")";
+            if (!id.equals(sends.get(0))) continue;
+            if (sendAt >= 0) return null;
+            sendAt = i;
+        }
+        if (sendAt < 0 || code.get(sendAt).getOpcode() != Opcode.INVOKE_STATIC) return null;
+        if (!(code.get(sendAt) instanceof FiveRegisterInstruction call) || call.getRegisterCount() != 5) return null;
+        int fragment = call.getRegisterC();
+        int check = -1;
+        for (int at = sendAt - 3; at >= 0 && check < 0; at--) {
+            var asked = captionCall(code.get(at));
+            if (code.get(at).getOpcode() == Opcode.INVOKE_VIRTUAL && asked != null && asked.getDefiningClass().equals(host) &&
+                asked.getParameterTypes().isEmpty() && "Z".equals(asked.getReturnType()) && captionRegisters(code.get(at)).equals(List.of(fragment))) check = at;
+        }
+        if (check < 0) return null;
+        var answer = code.get(check + 1);
+        var skip = code.get(check + 2);
+        if (answer.getOpcode() != Opcode.MOVE_RESULT || skip.getOpcode() != Opcode.IF_NEZ || register(answer) != register(skip)) return null;
+        for (int i = check + 3; i < sendAt; i++) if (code.get(i) instanceof OffsetInstruction) return null;
+        if (call.getRegisterD() != call.getRegisterF()) return null;
+        var nothing = lastCaptionWrite(code, call.getRegisterD(), check + 2, sendAt);
+        if (nothing == null || nothing.getOpcode() != Opcode.CONST_4 || ((NarrowLiteralInstruction) nothing).getNarrowLiteral() != 0) return null;
+        var map = lastCaptionWrite(code, call.getRegisterE(), check + 2, sendAt);
+        if (map == null || map.getOpcode() != Opcode.SGET_OBJECT || !(map instanceof ReferenceInstruction mr) ||
+            !(mr.getReference() instanceof FieldReference field) || !CAPTION_MAP.equals(field.getType())) return null;
+        var list = lastCaptionWrite(code, call.getRegisterG(), check + 2, sendAt);
+        if (list == null || list.getOpcode() != Opcode.MOVE_RESULT_OBJECT) return null;
+        int flagAt = -1;
+        for (int i = 0; i < code.size(); i++)
+            if (code.get(i).getOpcode() == Opcode.IF_EQZ && mediaTarget(code, i) == check) { if (flagAt >= 0) return null; flagAt = i; }
+        if (flagAt < 1 || flagAt + 1 >= code.size()) return null;
+        var jump = code.get(flagAt + 1).getOpcode();
+        if (jump != Opcode.GOTO && jump != Opcode.GOTO_16 && jump != Opcode.GOTO_32) return null;
+        int sent = register(code.get(flagAt));
+        var media = code.get(flagAt - 1);
+        var mediaSend = captionCall(media);
+        if (mediaSend == null || (media.getOpcode() != Opcode.INVOKE_STATIC && media.getOpcode() != Opcode.INVOKE_STATIC_RANGE)) return null;
+        var mediaParams = mediaSend.getParameterTypes();
+        if (!mediaSend.getDefiningClass().equals(host) || !"V".equals(mediaSend.getReturnType()) || mediaParams.isEmpty() ||
+            !"Ljava/util/List;".equals(mediaParams.get(mediaParams.size() - 1).toString())) return null;
+        if (!captionRegisters(media).contains(fragment)) return null;
+        int guard = -1;
+        for (int i = 0; i < code.size(); i++)
+            if (code.get(i).getOpcode() == Opcode.IF_NEZ && mediaTarget(code, i) == flagAt) { if (guard >= 0) return null; guard = i; }
+        if (guard < 0) return null;
+        int at = guard + 1;
+        if (at > flagAt - 1) return null;
+        for (int i = at; i < flagAt; i++)
+            if (code.get(i) instanceof OffsetInstruction || captionWrites(code.get(i), sent) || captionWrites(code.get(i), fragment)) return null;
+        if (mediaTargets(method).contains(at) || fragment > 15 || sent > 15) return null;
+        var readers = new HashSet<String>();
+        for (var i : code) {
+            var m = captionCall(i);
+            if (i.getOpcode() == Opcode.INVOKE_DIRECT && m != null && m.getDefiningClass().equals(host) &&
+                m.getParameterTypes().isEmpty() && CAPTION_STRING.equals(m.getReturnType())) readers.add(m.getName());
+        }
+        if (readers.size() != 1) return null;
+        return mediaSend.getName() + "(" + String.join("", mediaParams.stream().map(Object::toString).toList()) + ")";
+    }
+
+    /** Whether mediaCaptionPlainSend finds the composer's send in [method]. */
+    static boolean mediaCaptionSite(Method method) {
+        return mediaCaptionPlainSend(method) != null;
+    }
+
+    /** media_caption: the one send whose words go out after its plain media send. Mirrors MediaCaption.kt. */
+    static List<Method> mediaCaption(List<ClassDef> classes) {
+        var found = new ArrayList<Method>();
+        for (var cls : classes) for (var method : cls.getMethods()) if (mediaCaptionSite(method)) found.add(method);
+        return found;
+    }
+
+    static final String EDITOR_SEND_MARK = "Unknown media resource type being sent from Camera";
+    static final String EDITOR_MESSAGE = "Lcom/facebook/messaging/model/messages/Message;";
+
+    /** The composer send's one direct reader of the typed text, by name, or null. Mirrors MediaCaption.kt. */
+    static String captionReader(Method send) {
+        var readers = new HashSet<String>();
+        for (var i : instructions(send)) {
+            var m = captionCall(i);
+            if (i.getOpcode() == Opcode.INVOKE_DIRECT && m != null && m.getDefiningClass().equals(send.getDefiningClass()) &&
+                m.getParameterTypes().isEmpty() && CAPTION_STRING.equals(m.getReturnType())) readers.add(m.getName());
+        }
+        return readers.size() == 1 ? readers.iterator().next() : null;
+    }
+
+    /**
+     * Whether the reader of the typed text reads the composer view first and refuses when it's gone: iget-object on p0
+     * of its own class, then an if-eqz on it within the next three. Mirrors MediaCaption.kt's composerViewField.
+     */
+    static boolean captionComposerView(Method reader) {
+        if (AccessFlags.STATIC.isSet(reader.getAccessFlags()) || !reader.getParameterTypes().isEmpty() || reader.getImplementation() == null) return false;
+        var code = instructions(reader);
+        int self = reader.getImplementation().getRegisterCount() - 1;
+        if (code.isEmpty() || code.get(0).getOpcode() != Opcode.IGET_OBJECT) return false;
+        if (!(code.get(0) instanceof ReferenceInstruction r) || !(r.getReference() instanceof FieldReference field)) return false;
+        if (!(code.get(0) instanceof TwoRegisterInstruction read) || read.getRegisterB() != self || !field.getDefiningClass().equals(reader.getDefiningClass())) return false;
+        int view = read.getRegisterA();
+        int check = -1;
+        for (int i = 1; i < Math.min(code.size(), 4) && check < 0; i++)
+            if (code.get(i).getOpcode() == Opcode.IF_EQZ && register(code.get(i)) == view) check = i;
+        if (check < 0) return false;
+        for (int i = 1; i < check; i++) if (captionWrites(code.get(i), view) || code.get(i) instanceof OffsetInstruction) return false;
+        return true;
+    }
+
+    /**
+     * The editor's send: an instance method taking a Message that loads EDITOR_SEND_MARK and ends with one static media
+     * send of its own class (a list last), handed one fragment that is p0 or a copy of it in the straight run up to the
+     * send, and one kind string, both in four-bit registers, with nothing branching onto the send. Answers the media
+     * send's name and parameters, or null. Mirrors MediaCaption.kt's mediaCaptionEditorSite.
+     */
+    static String captionEditorSend(Method method) {
+        String host = method.getDefiningClass();
+        if (AccessFlags.STATIC.isSet(method.getAccessFlags()) || !"V".equals(method.getReturnType()) || method.getImplementation() == null) return null;
+        if (!method.getParameterTypes().stream().map(Object::toString).toList().equals(List.of(EDITOR_MESSAGE))) return null;
+        var code = instructions(method);
+        boolean marked = false;
+        for (var i : code)
+            if ((i.getOpcode() == Opcode.CONST_STRING || i.getOpcode() == Opcode.CONST_STRING_JUMBO) &&
+                i instanceof ReferenceInstruction r && r.getReference() instanceof StringReference s && EDITOR_SEND_MARK.equals(s.getString())) marked = true;
+        if (!marked) return null;
+        int at = -1;
+        for (int i = 0; i < code.size(); i++) {
+            var op = code.get(i).getOpcode();
+            var m = captionCall(code.get(i));
+            if ((op != Opcode.INVOKE_STATIC && op != Opcode.INVOKE_STATIC_RANGE) || m == null || !m.getDefiningClass().equals(host) ||
+                !"V".equals(m.getReturnType())) continue;
+            var params = m.getParameterTypes();
+            if (params.isEmpty() || !"Ljava/util/List;".equals(params.get(params.size() - 1).toString())) continue;
+            if (at >= 0) return null;
+            at = i;
+        }
+        if (at < 0) return null;
+        var send = captionCall(code.get(at));
+        var shape = send.getParameterTypes().stream().map(Object::toString).toList();
+        if (Collections.frequency(shape, host) != 1 || Collections.frequency(shape, CAPTION_STRING) != 1 || shape.contains("J") || shape.contains("D")) return null;
+        var registers = captionRegisters(code.get(at));
+        if (registers.size() != shape.size()) return null;
+        int fragment = registers.get(shape.indexOf(host));
+        int kind = registers.get(shape.indexOf(CAPTION_STRING));
+        int self = method.getImplementation().getRegisterCount() - 2;
+        var targets = mediaTargets(method);
+        if (fragment != self) {
+            int copyAt = -1;
+            for (int i = at - 1; i >= 0 && copyAt < 0; i--) if (captionWrites(code.get(i), fragment)) copyAt = i;
+            if (copyAt < 0) return null;
+            var copy = code.get(copyAt);
+            if (copy.getOpcode() != Opcode.MOVE_OBJECT && copy.getOpcode() != Opcode.MOVE_OBJECT_FROM16) return null;
+            if (((TwoRegisterInstruction) copy).getRegisterB() != self) return null;
+            for (int i = copyAt + 1; i <= at; i++) if (targets.contains(i)) return null;
+        }
+        for (int i = 0; i < at; i++) if (captionWrites(code.get(i), self)) return null;
+        if (at + 1 >= code.size() || code.get(at + 1).getOpcode() != Opcode.RETURN_VOID) return null;
+        if (targets.contains(at) || fragment > 15 || kind > 15) return null;
+        return send.getName() + "(" + String.join("", shape) + ")";
+    }
+
+    /**
+     * media_caption_editor: the editor's send in each compose fragment media_caption found, calling the composer send's
+     * plain media send, in a fragment whose reader of the typed text checks the composer view. Mirrors MediaCaption.kt.
+     */
+    static List<Method> mediaCaptionEditor(List<ClassDef> classes, List<Method> sends) {
+        var found = new ArrayList<Method>();
+        for (var cls : classes) {
+            String plain = null;
+            String reader = null;
+            for (var send : sends)
+                if (send.getDefiningClass().equals(cls.getType())) { plain = mediaCaptionPlainSend(send); reader = captionReader(send); }
+            if (plain == null || reader == null) continue;
+            var readers = new ArrayList<Method>();
+            for (var m : cls.getMethods())
+                if (m.getName().equals(reader) && m.getParameterTypes().isEmpty() && CAPTION_STRING.equals(m.getReturnType())) readers.add(m);
+            if (readers.size() != 1 || !captionComposerView(readers.get(0))) continue;
+            for (var m : cls.getMethods()) if (plain.equals(captionEditorSend(m))) found.add(m);
+        }
+        return found;
+    }
+
+    static final String CAPTION_DIRECT_PLACE = "thread_view";
+    static final int CAPTION_OWN_TASK = 0x14000000;
+    static final Set<Opcode> CAPTION_RUN_ENDS = Set.of(Opcode.GOTO, Opcode.GOTO_16, Opcode.GOTO_32, Opcode.RETURN_VOID, Opcode.RETURN,
+        Opcode.RETURN_OBJECT, Opcode.RETURN_WIDE, Opcode.THROW, Opcode.PACKED_SWITCH, Opcode.SPARSE_SWITCH);
+
+    /**
+     * The chat fragment's opening of the editor: an instance method taking one thread key, one editor parameter builder
+     * and one trigger, which writes a boolean of the builder. Mirrors MediaCaption.kt's mediaCaptionChatSite.
+     */
+    static boolean captionChatOpening(Method method) {
+        if (AccessFlags.STATIC.isSet(method.getAccessFlags()) || !"V".equals(method.getReturnType()) || method.getImplementation() == null) return false;
+        var shape = method.getParameterTypes().stream().map(Object::toString).toList();
+        for (var type : List.of(THREAD_KEY, EDITOR_BUILDER, NAVIGATION_TRIGGER)) if (Collections.frequency(shape, type) != 1) return false;
+        for (var i : instructions(method))
+            if (i.getOpcode() == Opcode.IPUT_BOOLEAN && i instanceof ReferenceInstruction r && r.getReference() instanceof FieldReference f &&
+                EDITOR_BUILDER.equals(f.getDefiningClass())) return true;
+        return false;
+    }
+
+    /** media_caption_chat: the opening of the editor in each class holding a compose fragment media_caption_editor found. */
+    static List<Method> mediaCaptionChat(List<ClassDef> classes, List<Method> editors) {
+        var composers = new HashSet<String>();
+        for (var m : editors) composers.add(m.getDefiningClass());
+        var found = new ArrayList<Method>();
+        if (composers.isEmpty()) return found;
+        for (var cls : classes) {
+            boolean holds = false;
+            for (var f : cls.getInstanceFields()) holds |= composers.contains(f.getType());
+            if (!holds) continue;
+            for (var m : cls.getMethods()) if (captionChatOpening(m)) found.add(m);
+        }
+        return found;
+    }
+
+    /**
+     * The editor's own send to the chat: one "thread_view" string handed last to the virtual send right after it, which
+     * takes a message and a trigger; back from there, past only branches out, an editor parameter boolean checked by
+     * if-eqz; nothing landing from that branch to the send; one null-checked read of the send's message's media list
+     * with the message unchanged after; four-bit registers. Answers the flag's field id, or null. Mirrors
+     * MediaCaption.kt's mediaCaptionDirectSite.
+     */
+    static String captionDirectFlag(Method method) {
+        if (AccessFlags.STATIC.isSet(method.getAccessFlags()) || !"V".equals(method.getReturnType()) || method.getImplementation() == null) return null;
+        if (!method.getParameterTypes().stream().map(Object::toString).toList().equals(List.of("Landroid/os/Bundle;", EDITOR_MESSAGE, NAVIGATION_TRIGGER))) return null;
+        var code = instructions(method);
+        int at = -1;
+        for (int i = 0; i < code.size(); i++) {
+            var op = code.get(i).getOpcode();
+            if ((op == Opcode.CONST_STRING || op == Opcode.CONST_STRING_JUMBO) && code.get(i) instanceof ReferenceInstruction r &&
+                r.getReference() instanceof StringReference s && CAPTION_DIRECT_PLACE.equals(s.getString())) {
+                if (at >= 0) return null;
+                at = i;
+            }
+        }
+        if (at < 0 || at + 1 >= code.size()) return null;
+        var call = code.get(at + 1);
+        var sent = captionCall(call);
+        if (sent == null || (call.getOpcode() != Opcode.INVOKE_VIRTUAL && call.getOpcode() != Opcode.INVOKE_VIRTUAL_RANGE)) return null;
+        var shape = sent.getParameterTypes().stream().map(Object::toString).toList();
+        if (shape.size() != 4 || !EDITOR_MESSAGE.equals(shape.get(1)) || !NAVIGATION_TRIGGER.equals(shape.get(2)) || !CAPTION_STRING.equals(shape.get(3))) return null;
+        var registers = captionRegisters(call);
+        int media = register(code.get(at));
+        if (registers.size() != 5 || registers.get(4) != media) return null;
+        int message = registers.get(2);
+        int guard = -1;
+        for (int i = at - 1; i >= 1 && guard < 0; i--) {
+            if (CAPTION_RUN_ENDS.contains(code.get(i).getOpcode())) return null;
+            var read = code.get(i - 1);
+            if (code.get(i).getOpcode() == Opcode.IF_EQZ && read.getOpcode() == Opcode.IGET_BOOLEAN && read instanceof ReferenceInstruction r &&
+                r.getReference() instanceof FieldReference f && MONTAGE_PARAMS.equals(f.getDefiningClass()) && register(read) == register(code.get(i))) guard = i;
+        }
+        if (guard < 0) return null;
+        String flag = fieldId((FieldReference) ((ReferenceInstruction) code.get(guard - 1)).getReference());
+        var targets = mediaTargets(method);
+        for (int i = guard + 1; i <= at + 1; i++) if (targets.contains(i)) return null;
+        int read = -1;
+        for (int i = guard + 1; i < at; i++) {
+            if (code.get(i).getOpcode() == Opcode.IGET_OBJECT && ((TwoRegisterInstruction) code.get(i)).getRegisterB() == message &&
+                code.get(i) instanceof ReferenceInstruction r && r.getReference() instanceof FieldReference f &&
+                EDITOR_MESSAGE.equals(f.getDefiningClass()) && IMMUTABLE_LIST.equals(f.getType())) {
+                if (read >= 0) return null;
+                read = i;
+            }
+        }
+        if (read < 0) return null;
+        var check = code.get(read + 1);
+        if (check.getOpcode() != Opcode.IF_EQZ || register(check) != register(code.get(read))) return null;
+        for (int i = read + 1; i < at; i++) if (captionWrites(code.get(i), message)) return null;
+        if (media > 15 || message > 15 || media == message) return null;
+        return flag;
+    }
+
+    /**
+     * The flag MontageComposerActivity's static (Context, parameters, trigger) intent builder reads before it gives the
+     * editor a task of its own: its one editor parameter boolean, with the own-task flags loaded. Mirrors
+     * MediaCaption.kt's editorOwnTaskFlag.
+     */
+    static String captionOwnTaskFlag(List<ClassDef> classes) {
+        ClassDef activity = null;
+        for (var cls : classes) if (cls.getType().equals(MONTAGE_ACTIVITY)) { activity = cls; break; }
+        if (activity == null) return null;
+        Method builder = null;
+        for (var m : activity.getMethods()) {
+            if (!AccessFlags.STATIC.isSet(m.getAccessFlags()) || !"Landroid/content/Intent;".equals(m.getReturnType())) continue;
+            if (!m.getParameterTypes().stream().map(Object::toString).toList().equals(List.of("Landroid/content/Context;", MONTAGE_PARAMS, NAVIGATION_TRIGGER))) continue;
+            if (builder != null) return null;
+            builder = m;
+        }
+        if (builder == null) return null;
+        var code = instructions(builder);
+        boolean ownTask = false;
+        var flags = new LinkedHashSet<String>();
+        for (var i : code) {
+            ownTask |= i instanceof NarrowLiteralInstruction n && n.getNarrowLiteral() == CAPTION_OWN_TASK;
+            if (i.getOpcode() == Opcode.IGET_BOOLEAN && i instanceof ReferenceInstruction r && r.getReference() instanceof FieldReference f &&
+                MONTAGE_PARAMS.equals(f.getDefiningClass())) flags.add(fieldId(f));
+        }
+        return ownTask && flags.size() == 1 ? flags.iterator().next() : null;
+    }
+
+    /** media_caption_direct: the editor's own send to the chat behind the own-task flag. Mirrors MediaCaption.kt. */
+    static List<Method> mediaCaptionDirect(List<ClassDef> classes) {
+        var found = new ArrayList<Method>();
+        String flag = captionOwnTaskFlag(classes);
+        if (flag == null) return found;
+        for (var cls : classes) for (var m : cls.getMethods()) if (flag.equals(captionDirectFlag(m))) found.add(m);
+        return found;
+    }
+
+    static final String RESULT_MESSAGE_EXTRA = "extra_message";
+    static final String PARCELABLE_EXTRA = "Landroid/content/Intent;->getParcelableExtra(Ljava/lang/String;)Landroid/os/Parcelable;";
+
+    /**
+     * The compose fragment's activity result for the editor: an instance onActivityResult(int, int, Intent) with one
+     * "extra_message" string, read by the very next getParcelableExtra into a register that's null-checked, cast to
+     * Message, and then handed with a static enum read to one virtual send of the fragment's own class taking (that
+     * enum's type, Message), right before a return-void; nothing landing from the read to the return, no try over it,
+     * and the fragment and the enum read's register in four-bit registers. Mirrors MediaCaption.kt's
+     * mediaCaptionResultSite together with validateMediaCaptionResult.
+     */
+    static boolean captionResultSend(Method method) {
+        if (AccessFlags.STATIC.isSet(method.getAccessFlags()) || !"onActivityResult".equals(method.getName()) ||
+            !"V".equals(method.getReturnType()) || method.getImplementation() == null) return false;
+        if (!method.getParameterTypes().stream().map(Object::toString).toList().equals(List.of("I", "I", "Landroid/content/Intent;"))) return false;
+        var code = instructions(method);
+        int key = -1;
+        for (int i = 0; i < code.size(); i++) {
+            var op = code.get(i).getOpcode();
+            if ((op == Opcode.CONST_STRING || op == Opcode.CONST_STRING_JUMBO) && code.get(i) instanceof ReferenceInstruction r &&
+                r.getReference() instanceof StringReference s && RESULT_MESSAGE_EXTRA.equals(s.getString())) {
+                if (key >= 0) return false;
+                key = i;
+            }
+        }
+        if (key < 0 || key + 7 >= code.size()) return false;
+        var read = code.get(key + 1);
+        var parcel = captionCall(read);
+        if ((read.getOpcode() != Opcode.INVOKE_VIRTUAL && read.getOpcode() != Opcode.INVOKE_VIRTUAL_RANGE) || parcel == null) return false;
+        String parcelId = parcel.getDefiningClass() + "->" + parcel.getName() + "(" +
+            parcel.getParameterTypes().stream().map(Object::toString).collect(Collectors.joining()) + ")" + parcel.getReturnType();
+        if (!PARCELABLE_EXTRA.equals(parcelId)) return false;
+        var readRegisters = captionRegisters(read);
+        if (readRegisters.size() < 2 || readRegisters.get(1) != register(code.get(key))) return false;
+        if (code.get(key + 2).getOpcode() != Opcode.MOVE_RESULT_OBJECT) return false;
+        int message = register(code.get(key + 2));
+        if (code.get(key + 3).getOpcode() != Opcode.IF_EQZ || register(code.get(key + 3)) != message) return false;
+        var cast = code.get(key + 4);
+        if (cast.getOpcode() != Opcode.CHECK_CAST || register(cast) != message || !EDITOR_MESSAGE.equals(ref(cast))) return false;
+        int at = key + 5;
+        if (code.get(at).getOpcode() != Opcode.SGET_OBJECT || !(code.get(at) instanceof ReferenceInstruction kr) ||
+            !(kr.getReference() instanceof FieldReference kind)) return false;
+        int scratch = register(code.get(at));
+        var call = code.get(at + 1);
+        var sent = captionCall(call);
+        if (sent == null || (call.getOpcode() != Opcode.INVOKE_VIRTUAL && call.getOpcode() != Opcode.INVOKE_VIRTUAL_RANGE)) return false;
+        if (!sent.getDefiningClass().equals(method.getDefiningClass()) || !"V".equals(sent.getReturnType()) ||
+            !sent.getParameterTypes().stream().map(Object::toString).toList().equals(List.of(kind.getType(), EDITOR_MESSAGE))) return false;
+        var registers = captionRegisters(call);
+        if (registers.size() != 3 || registers.get(1) != scratch || registers.get(2) != message || new HashSet<>(registers).size() != 3) return false;
+        if (code.get(at + 2).getOpcode() != Opcode.RETURN_VOID) return false;
+        var targets = mediaTargets(method);
+        for (int i = key + 1; i <= at + 2; i++) if (targets.contains(i)) return false;
+        var addresses = new int[code.size() + 1];
+        for (int i = 0; i < code.size(); i++) addresses[i + 1] = addresses[i] + code.get(i).getCodeUnits();
+        for (var block : method.getImplementation().getTryBlocks())
+            for (int i = key; i <= at + 2; i++)
+                if (addresses[i] >= block.getStartCodeAddress() && addresses[i] < block.getStartCodeAddress() + block.getCodeUnitCount()) return false;
+        return registers.get(0) <= 15 && scratch <= 15;
+    }
+
+    /** media_caption_result: the editor result's send in each compose fragment media_caption_editor found. Mirrors MediaCaption.kt. */
+    static List<Method> mediaCaptionResult(List<ClassDef> classes, List<Method> editors) {
+        var composers = new HashSet<String>();
+        for (var m : editors) composers.add(m.getDefiningClass());
+        var found = new ArrayList<Method>();
+        for (var cls : classes) if (composers.contains(cls.getType())) for (var m : cls.getMethods()) if (captionResultSend(m)) found.add(m);
+        return found;
+    }
+
+    static final String COMPOSER_CAPABILITIES = "Lcom/facebook/xapp/messaging/capability/vector/Capabilities;";
+    static final String EDIT_ATTACHMENT_EVENT = "Lcom/facebook/xapp/messaging/composer/attachmentpreview/events/EditAttachmentEvent;";
+    static final String REMOVE_ATTACHMENT_EVENT = "Lcom/facebook/xapp/messaging/composer/attachmentpreview/events/RemoveAttachmentEvent;";
+    static final String SEND_TEXT_EVENT = "Lcom/facebook/xapp/messaging/composer/text/event/SendTextEvent;";
+    static final String SEND_TEXT_EVENT_INIT = SEND_TEXT_EVENT + "-><init>(Ljava/lang/CharSequence;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;IJ)V";
+
+    static List<String> captionShape(MethodReference m) { return m.getParameterTypes().stream().map(Object::toString).toList(); }
+
+    static String captionId(MethodReference m) {
+        return m.getDefiningClass() + "->" + m.getName() + "(" + String.join("", captionShape(m)) + ")" + m.getReturnType();
+    }
+
+    static boolean captionStaticCall(Instruction i) { return i.getOpcode() == Opcode.INVOKE_STATIC || i.getOpcode() == Opcode.INVOKE_STATIC_RANGE; }
+
+    /** Whether the class is an interface declaring getText() returning a CharSequence. */
+    static boolean declaresTypedText(ClassDef cls) {
+        if (cls == null || !AccessFlags.INTERFACE.isSet(cls.getAccessFlags())) return false;
+        for (var m : cls.getMethods())
+            if ("getText".equals(m.getName()) && m.getParameterTypes().isEmpty() && "Ljava/lang/CharSequence;".equals(m.getReturnType())) return true;
+        return false;
+    }
+
+    /** Whether the class has exactly one instance field whose type declaresTypedText. */
+    static boolean holdsTypedText(ClassDef cls, Map<String, ClassDef> byType) {
+        int holders = 0;
+        for (var f : cls.getInstanceFields()) if (declaresTypedText(byType.get(f.getType()))) holders++;
+        return holders == 1;
+    }
+
+    /**
+     * The attachment preview plugin's handler: an instance void method taking (Capabilities, state, bus, ComposerEvent)
+     * that checks for an EditAttachmentEvent, with one distinct static call taking that event and the bus, and nothing
+     * branching onto its first instruction. Answers the bus's type, or null. Mirrors MediaCaption.kt's mediaCaptionChipSite.
+     */
+    static String captionChipBus(Method method) {
+        if (AccessFlags.STATIC.isSet(method.getAccessFlags()) || !"V".equals(method.getReturnType()) || method.getImplementation() == null) return null;
+        var shape = method.getParameterTypes().stream().map(Object::toString).toList();
+        if (shape.size() != 4 || !COMPOSER_CAPABILITIES.equals(shape.get(0)) || !COMPOSER_EVENT.equals(shape.get(3))) return null;
+        String bus = shape.get(2);
+        var code = instructions(method);
+        boolean checks = false;
+        var opens = new HashSet<String>();
+        for (var i : code) {
+            if (i.getOpcode() == Opcode.INSTANCE_OF && EDIT_ATTACHMENT_EVENT.equals(ref(i))) checks = true;
+            var called = captionCall(i);
+            if (captionStaticCall(i) && called != null && captionShape(called).contains(EDIT_ATTACHMENT_EVENT) && captionShape(called).contains(bus))
+                opens.add(captionId(called));
+        }
+        if (!checks || opens.size() != 1 || mediaTargets(method).contains(0)) return null;
+        return bus;
+    }
+
+    /** media_caption_chip: the handler in each class holding the composer's typed text. Mirrors MediaCaption.kt. */
+    static List<Method> mediaCaptionChip(List<ClassDef> classes) {
+        var byType = new HashMap<String, ClassDef>();
+        for (var cls : classes) byType.put(cls.getType(), cls);
+        var found = new ArrayList<Method>();
+        for (var cls : classes) {
+            if (!holdsTypedText(cls, byType)) continue;
+            for (var m : cls.getMethods()) if (captionChipBus(m) != null) found.add(m);
+        }
+        return found;
+    }
+
+    /**
+     * The batch send of the editor's result: an instance invoke() returning Object that makes a RemoveAttachmentEvent,
+     * posts through one distinct static void (bus, ComposerEvent), hands the media to one distinct static void taking the
+     * bus, two lists and a map, reads exactly one field of its own class of the bus's type and one of type List, and has
+     * nothing branching onto its first instruction. Answers the bus's type, or null. Mirrors MediaCaption.kt's
+     * mediaCaptionChipSendSite.
+     */
+    static String captionChipSendBus(Method method) {
+        if (AccessFlags.STATIC.isSet(method.getAccessFlags()) || !"invoke".equals(method.getName()) || !method.getParameterTypes().isEmpty() ||
+            !"Ljava/lang/Object;".equals(method.getReturnType()) || method.getImplementation() == null) return null;
+        var code = instructions(method);
+        boolean removes = false;
+        var posts = new LinkedHashMap<String, MethodReference>();
+        for (var i : code) {
+            if (i.getOpcode() == Opcode.NEW_INSTANCE && REMOVE_ATTACHMENT_EVENT.equals(ref(i))) removes = true;
+            var called = captionCall(i);
+            if (captionStaticCall(i) && called != null && "V".equals(called.getReturnType()) && captionShape(called).size() == 2 &&
+                COMPOSER_EVENT.equals(captionShape(called).get(1))) posts.put(captionId(called), called);
+        }
+        if (!removes || posts.size() != 1) return null;
+        String bus = captionShape(posts.values().iterator().next()).get(0);
+        var sends = new HashSet<String>();
+        var busFields = new HashSet<String>();
+        var mediaFields = new HashSet<String>();
+        for (var i : code) {
+            var called = captionCall(i);
+            if (captionStaticCall(i) && called != null && "V".equals(called.getReturnType())) {
+                var shape = captionShape(called);
+                if (shape.contains(bus) && shape.contains("Ljava/util/Map;") && shape.stream().filter("Ljava/util/List;"::equals).count() >= 2)
+                    sends.add(captionId(called));
+            }
+            if (i.getOpcode() == Opcode.IGET_OBJECT && i instanceof ReferenceInstruction r && r.getReference() instanceof FieldReference f &&
+                f.getDefiningClass().equals(method.getDefiningClass())) {
+                String id = f.getDefiningClass() + "->" + f.getName() + ":" + f.getType();
+                if (f.getType().equals(bus)) busFields.add(id);
+                if (f.getType().equals("Ljava/util/List;")) mediaFields.add(id);
+            }
+        }
+        if (sends.size() != 1 || busFields.size() != 1 || mediaFields.size() != 1 || mediaTargets(method).contains(0)) return null;
+        return bus;
+    }
+
+    /**
+     * media_caption_chip_send: the batch send on the bus of a handler media_caption_chip found, in a build whose
+     * SendTextEvent has the constructor the helper calls. Mirrors MediaCaption.kt.
+     */
+    static List<Method> mediaCaptionChipSend(List<ClassDef> classes, List<Method> chips) {
+        var buses = new HashSet<String>();
+        for (var m : chips) { String bus = captionChipBus(m); if (bus != null) buses.add(bus); }
+        var found = new ArrayList<Method>();
+        if (buses.isEmpty()) return found;
+        boolean constructor = false;
+        for (var cls : classes) {
+            if (!cls.getType().equals(SEND_TEXT_EVENT)) continue;
+            for (var m : cls.getMethods()) if ((SEND_TEXT_EVENT + "->" + m.getName() + "(" + m.getParameterTypes().stream().map(Object::toString)
+                .collect(Collectors.joining()) + ")" + m.getReturnType()).equals(SEND_TEXT_EVENT_INIT)) constructor = true;
+        }
+        if (!constructor) return found;
+        for (var cls : classes) for (var m : cls.getMethods())
+            if ("invoke".equals(m.getName()) && buses.contains(captionChipSendBus(m))) found.add(m);
+        return found;
+    }
+
     static boolean mediaWrites(Instruction i, int r) {
         return i.getOpcode().setsRegister() && (register(i) == r || (i.getOpcode().name().contains("WIDE") && register(i) + 1 == r));
     }
@@ -125,7 +695,7 @@ final class Media {
      * guarded prefix: the Ephemeral viewer's bodies have none, and the Quicksnap viewer's all start past its site.
      */
     static List<Integer> screenshotViewerSites(Method method) {
-        if (!Set.of(EPHEMERAL_VIEWER, QUICKSNAP_VIEWER).contains(method.getDefiningClass())) return List.of();
+        if (!Set.of(EPHEMERAL_VIEWER, QUICKSNAP_VIEWER).contains(method.getDefiningClass())) return quicksnapHelperSites(method);
         var impl = method.getImplementation(); var c = instructions(method); var p = bubbleParameters(method);
         if (impl == null || AccessFlags.STATIC.isSet(method.getAccessFlags())) return List.of();
         List<Integer> sites; boolean valid, resume = false, hoisted = false; int reentry = -1, reentrySource = -1;
@@ -181,6 +751,68 @@ final class Media {
         if (resume) for (int i = 0; i < c.size(); i++) if (i != 10 && i != 13 && c.get(i) instanceof OffsetInstruction && mediaTarget(c, i) == 15) return List.of();
         if (hoisted) for (int i = 0; i < c.size(); i++) if (i != reentrySource && c.get(i) instanceof OffsetInstruction && mediaTarget(c, i) == reentry) return List.of();
         return sites;
+    }
+
+    static final String CLEAR_FLAGS = WINDOW + "->clearFlags(I)V";
+    static final List<String> QUICKSNAP_SECURE_PARAMS = List.of(WINDOW, "Lcom/facebook/auth/usersession/FbUserSession;", "Z");
+
+    /**
+     * 588's Quicksnap viewer hands its dialog's window to a helper with yes, and has no window flag call of its own: the
+     * helper's id, when the viewer makes that one call on the window Dialog.getWindow() gave it and a yes every path
+     * sets, or null. Mirrors quicksnapSecureHelper in NativeMediaControls.kt.
+     */
+    static String quicksnapSecureHelper(Method viewer) {
+        var c = instructions(viewer);
+        int call = -1;
+        for (int i = 0; i < c.size(); i++) {
+            var r = ref(c.get(i));
+            if (r != null && Set.of(SET_FLAGS, ADD_FLAGS, CLEAR_FLAGS).contains(r)) return null;
+            if (c.get(i) instanceof ReferenceInstruction ri && ri.getReference() instanceof MethodReference m && "V".equals(m.getReturnType()) &&
+                refParams(m).equals(QUICKSNAP_SECURE_PARAMS)) {
+                if (call >= 0) return null;
+                call = i;
+            }
+        }
+        if (call < 0 || c.get(call).getOpcode() != Opcode.INVOKE_VIRTUAL) return null;
+        var args = bubbleArgs(c.get(call));
+        if (args.size() != 4) return null;
+        var windows = definitionsAt(viewer, call, args.get(1));
+        var yeses = definitionsAt(viewer, call, args.get(3));
+        if (windows == null || yeses == null || windows.isEmpty() || yeses.isEmpty()) return null;
+        // A missing dialog's tail hands the helper a null window, which the helper checks first.
+        boolean fromDialog = false;
+        for (int w : windows) {
+            boolean dialog = w >= 1 && c.get(w).getOpcode() == Opcode.MOVE_RESULT_OBJECT && ("Landroid/app/Dialog;->getWindow()" + WINDOW).equals(ref(c.get(w - 1)));
+            boolean none = w >= 0 && c.get(w).getOpcode() == Opcode.CONST_4 && ((NarrowLiteralInstruction) c.get(w)).getNarrowLiteral() == 0;
+            if (!dialog && !none) return null;
+            fromDialog |= dialog;
+        }
+        if (!fromDialog) return null;
+        for (int y : yeses)
+            if (y < 0 || c.get(y).getOpcode() != Opcode.CONST_4 || ((NarrowLiteralInstruction) c.get(y)).getNarrowLiteral() != 1) return null;
+        return ref(c.get(call));
+    }
+
+    /** The helper's addFlags site, the one between its flag constant and its clearFlags for no, or none. */
+    static List<Integer> quicksnapHelperSites(Method m) {
+        var impl = m.getImplementation();
+        if (impl == null || AccessFlags.STATIC.isSet(m.getAccessFlags()) || !"V".equals(m.getReturnType()) ||
+            !bubbleParameters(m).equals(QUICKSNAP_SECURE_PARAMS) || !impl.getTryBlocks().isEmpty()) return List.of();
+        var c = instructions(m);
+        int window = parameterRegister(m, 1), yes = parameterRegister(m, 3), site = -1;
+        var setters = new ArrayList<Integer>();
+        for (int i = 0; i < c.size(); i++) {
+            var r = ref(c.get(i));
+            if (r != null && Set.of(SET_FLAGS, ADD_FLAGS, CLEAR_FLAGS).contains(r)) setters.add(i);
+            if (ADD_FLAGS.equals(r)) { if (site >= 0) return List.of(); site = i; }
+            if (mediaWrites(c.get(i), window)) return List.of();
+        }
+        if (site < 2 || site + 4 != c.size() || !setters.equals(List.of(site, site + 2))) return List.of();
+        int flag = register(c.get(site - 2));
+        if (!mediaLiteral(c, site - 2, flag) || !mediaNull(c, site - 1, yes, site + 2) || !mediaCall(c, site, ADD_FLAGS, window, flag) ||
+            !mediaOp(c, site + 1, Opcode.RETURN_VOID) || !mediaCall(c, site + 2, CLEAR_FLAGS, window, flag) || !mediaOp(c, site + 3, Opcode.RETURN_VOID)) return List.of();
+        for (int t : mediaTargets(m)) if (t >= 1 && t <= site) return List.of();
+        return List.of(site);
     }
 
     /**
@@ -692,7 +1324,20 @@ final class Media {
                 at = i;
             }
         if (at < 0) return null;
-        int media = copiedMedia(code, at), params = register(code.get(at));
+        // 588 copies inside a try and its goto takes the copy on to the builder; the hook goes past the method's end there.
+        int jump = -1;
+        if (copiedMedia(code, at) < 0) {
+            for (int i = 0; i < code.size(); i++)
+                if (TRAY_GOTOS.contains(code.get(i).getOpcode()) && mediaTarget(code, i) == at && copiedMedia(code, i) >= 0) {
+                    if (jump >= 0) return null;
+                    jump = i;
+                }
+            if (jump < 0) return null;
+            var last = code.get(code.size() - 1);
+            if (!(last instanceof PayloadInstruction) && !CHAT_RUN_ENDS.contains(last.getOpcode()) && !TRAY_GOTOS.contains(last.getOpcode())) return null;
+        }
+        int copied = jump >= 0 ? jump : at;
+        int media = copiedMedia(code, copied), params = register(code.get(at));
         if (media < 0) return null;
         int open = at + 1;
         for (; open < code.size(); open++) {
@@ -713,12 +1358,13 @@ final class Media {
                 put.getRegisterB() == params && ((ReferenceInstruction) code.get(i)).getReference() instanceof FieldReference f &&
                 EDITOR_BUILDER.equals(f.getDefiningClass()) && CHAT_MEDIA.equals(f.getType())) stored = true;
         if (!stored) return null;
-        int start = at - 2;
+        int start = copied - 2;
         while (start > 0 && !endsChatRun(code.get(start - 1))) start--;
         var landings = mediaTargets(m);
-        for (int i = start + 1; i < at; i++) if (landings.contains(i)) return null;
+        for (int i = start + 1; i < copied; i++) if (landings.contains(i)) return null;
+        if (jump >= 0 && landings.contains(jump)) return null;
         int typed = -1, cast = -1;
-        for (int i = start; i < at; i++) {
+        for (int i = start; i < copied; i++) {
             if (code.get(i).getOpcode() == Opcode.INVOKE_VIRTUAL && ITEM_TYPE_CALL.equals(ref(code.get(i)))) {
                 if (typed >= 0) return null;
                 typed = i;
@@ -730,15 +1376,15 @@ final class Media {
         }
         if (typed < 0 || cast < 0) return null;
         int intent = ((FiveRegisterInstruction) code.get(typed)).getRegisterC(), chat = register(code.get(cast));
-        for (int i = typed + 1; i < at; i++) if (writesRegister(code.get(i), intent)) return null;
-        for (int i = cast + 1; i < at; i++) if (writesRegister(code.get(i), chat)) return null;
+        for (int i = typed + 1; i < copied; i++) if (writesRegister(code.get(i), intent)) return null;
+        for (int i = cast + 1; i < copied; i++) if (writesRegister(code.get(i), chat)) return null;
         var registers = List.of(intent, media, chat, params);
         int locals = parameterRegister(m, 0);
         if (new HashSet<>(registers).size() != 4 || registers.stream().anyMatch(r -> r > 15 || r >= locals)) return null;
         int address = 0;
         for (int i = 0; i < at; i++) address += code.get(i).getCodeUnits();
         for (var block : m.getImplementation().getTryBlocks())
-            if (address >= block.getStartCodeAddress() && address < block.getStartCodeAddress() + block.getCodeUnitCount()) return null;
+            if (jump < 0 && address >= block.getStartCodeAddress() && address < block.getStartCodeAddress() + block.getCodeUnitCount()) return null;
         return new GalleryChatSite(at, intent, media, chat, params, typeOf(code.get(cast)), unit.toString());
     }
 
@@ -799,25 +1445,56 @@ final class Media {
     static final String COMPOSER_FACTORY = "Lcom/facebook/messaging/msys/thread/composer/configuration/xapp/BaseXappComposerConfigurationFactory;";
     static final Set<Opcode> TRAY_NULLS = Set.of(Opcode.CONST_4, Opcode.CONST_16, Opcode.CONST);
     static final Set<Opcode> TRAY_GOTOS = Set.of(Opcode.GOTO, Opcode.GOTO_16, Opcode.GOTO_32);
+    static final Set<Opcode> TRAY_COPIES = Set.of(Opcode.MOVE_OBJECT, Opcode.MOVE_OBJECT_FROM16, Opcode.MOVE_OBJECT_16);
+
+    static boolean trayZero(Instruction i) {
+        return TRAY_NULLS.contains(i.getOpcode()) && ((NarrowLiteralInstruction) i).getNarrowLiteral() == 0;
+    }
 
     /** The tray gate's single return, when no branch lands on it and its register is below v16. Mirrors traySite. */
     static int traySite(Method m) {
         if (!m.getParameterTypes().isEmpty() || !"Z".equals(m.getReturnType()) || m.getImplementation() == null) return -1;
         var code = instructions(m);
-        int at = -1;
+        int at = -1, ends = 0;
         for (int i = 0; i < code.size(); i++)
             if (CHAT_RUN_ENDS.contains(code.get(i).getOpcode())) {
-                if (at >= 0) return -1;
+                ends++;
                 at = i;
             }
+        if (ends != 1) at = trayDispatchReturn(m);
         if (at < 0 || code.get(at).getOpcode() != Opcode.RETURN || register(code.get(at)) > 15 || mediaTargets(m).contains(at)) return -1;
         return at;
     }
 
     /**
+     * 588's base tray gate, which answers for one factory behind instance-of on this and false for every other: the
+     * index of that factory's branch's return, or -1. Mirrors trayDispatch in GalleryToChat.kt.
+     */
+    static int trayDispatchReturn(Method m) {
+        if (AccessFlags.STATIC.isSet(m.getAccessFlags()) || m.getImplementation() == null) return -1;
+        var code = instructions(m);
+        if (code.size() < 5 || code.get(0).getOpcode() != Opcode.INSTANCE_OF || code.get(1).getOpcode() != Opcode.IF_EQZ) return -1;
+        var test = (TwoRegisterInstruction) code.get(0);
+        if (test.getRegisterB() != parameterRegister(m, 0) || register(code.get(1)) != test.getRegisterA()) return -1;
+        int other = mediaTarget(code, 1);
+        if (other < 3 || other + 2 != code.size() || code.get(other).getOpcode() != Opcode.CONST_4 ||
+            ((NarrowLiteralInstruction) code.get(other)).getNarrowLiteral() != 0 || register(code.get(other)) != register(code.get(other + 1)) ||
+            code.get(other + 1).getOpcode() != Opcode.RETURN || code.get(other - 1).getOpcode() != Opcode.RETURN) return -1;
+        for (int i = 2; i < other - 1; i++)
+            if (code.get(i) instanceof OffsetInstruction || CHAT_RUN_ENDS.contains(code.get(i).getOpcode())) return -1;
+        return other - 1;
+    }
+
+    /** The factory a base tray gate answers for, or null. */
+    static String trayDispatchType(Method m) {
+        return trayDispatchReturn(m) < 0 ? null : typeOf(instructions(m).get(0));
+    }
+
+    /**
      * The composer factory's override of the base call it asks before building the tray plugin, the one whose event set
-     * takes the tray insert. A false answer jumps to a zero for the plugin and a goto past where it's built. Only a factory
-     * that overrides its gate counts. Mirrors trayGate in GalleryToChat.kt.
+     * takes the tray insert. A false answer jumps to a zero for the plugin (on 588 a copy of a register only zeros reach)
+     * and a goto past where it's built. Only a factory that overrides its gate counts, or on 588 the base gate that
+     * answers for that factory behind an instance-of. Mirrors trayGate in GalleryToChat.kt.
      */
     static Method trayGate(List<ClassDef> classes) {
         var trays = new HashSet<String>();
@@ -826,6 +1503,8 @@ final class Media {
             for (var i : instructions(m)) if (i.getOpcode() == Opcode.CONST_CLASS && INSERT_PREVIEW.equals(typeOf(i))) trays.add(cls.getType());
         }
         var gates = new LinkedHashSet<String>();
+        ClassDef base = null;
+        for (var cls : classes) if (COMPOSER_FACTORY.equals(cls.getType())) base = cls;
         for (var factory : classes) {
             if (!COMPOSER_FACTORY.equals(factory.getSuperclass())) continue;
             for (var m : factory.getMethods()) {
@@ -836,8 +1515,17 @@ final class Media {
                     int plugin = register(code.get(built));
                     for (int none = 0; none + 1 < code.size(); none++) {
                         var zero = code.get(none);
-                        if (!TRAY_NULLS.contains(zero.getOpcode()) || register(zero) != plugin || ((NarrowLiteralInstruction) zero).getNarrowLiteral() != 0 ||
+                        if (!(zero instanceof OneRegisterInstruction) || register(zero) != plugin ||
                             !TRAY_GOTOS.contains(code.get(none + 1).getOpcode()) || mediaTarget(code, none + 1) <= built) continue;
+                        if (!trayZero(zero)) {
+                            // 588: a copy of a register every path reaches set to zero.
+                            if (!TRAY_COPIES.contains(zero.getOpcode())) continue;
+                            var defs = definitionsAt(m, none, ((TwoRegisterInstruction) zero).getRegisterB());
+                            if (defs == null || defs.isEmpty() || defs.contains(-1)) continue;
+                            boolean zeros = true;
+                            for (int d : defs) zeros &= trayZero(code.get(d));
+                            if (!zeros) continue;
+                        }
                         for (int guard = 2; guard < code.size(); guard++) {
                             if (code.get(guard).getOpcode() != Opcode.IF_EQZ || mediaTarget(code, guard) != none) continue;
                             var call = code.get(guard - 2);
@@ -849,6 +1537,12 @@ final class Media {
                             for (var own : factory.getMethods())
                                 overridden |= own.getName().equals(asked.getName()) && own.getParameterTypes().isEmpty() && "Z".equals(own.getReturnType());
                             if (overridden) gates.add(factory.getType() + "->" + asked.getName() + "()Z");
+                            else if (base != null) {
+                                Method folded = null; int same = 0;
+                                for (var own : base.getMethods())
+                                    if (own.getName().equals(asked.getName()) && own.getParameterTypes().isEmpty() && "Z".equals(own.getReturnType())) { same++; folded = own; }
+                                if (same == 1 && factory.getType().equals(trayDispatchType(folded))) gates.add(COMPOSER_FACTORY + "->" + asked.getName() + "()Z");
+                            }
                         }
                     }
                 }
@@ -950,6 +1644,237 @@ final class Media {
         if (editors.size() != 1) return List.of();
         var tray = trayGate(classes);
         return tray == null ? List.of() : List.of(items, editors.get(0), tray);
+    }
+
+    static final String TEXT_INPUT_VIEW = "Lcom/facebook/primitive/textinput/TextInputView;";
+    static final String PASTE_INPUT_CONNECTION =
+        TEXT_INPUT_VIEW + "->onCreateInputConnection(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/InputConnection;";
+    static final String CONTENT_INFO = "Landroid/view/ContentInfo;";
+    static final String PASTE_CLIP = "Landroid/content/ClipData;";
+    static final String PASTE_CHAT_RESULT = "onActivityResult(IILandroid/content/Intent;)V";
+    static final String WEAK_REFERENCE = "Ljava/lang/ref/WeakReference;";
+    static final String REDEX_NAME = "__redex_internal_original_name";
+    static final String CHAT_FRAGMENT_NAME = "MsysThreadViewFragment";
+    static final Set<Opcode> PASTE_ENDS =
+        Set.of(Opcode.RETURN_VOID, Opcode.RETURN, Opcode.RETURN_WIDE, Opcode.RETURN_OBJECT, Opcode.THROW);
+    static final Set<Opcode> PASTE_GOTOS = Set.of(Opcode.GOTO, Opcode.GOTO_16, Opcode.GOTO_32);
+
+    /** What can run right after [at]: none after a return or throw, null after a switch. Mirrors galleryNext in ExternalGallery.kt. */
+    static List<Integer> pasteNext(List<Instruction> code, int at) {
+        var i = code.get(at);
+        if (PASTE_ENDS.contains(i.getOpcode())) return List.of();
+        if (i.getOpcode() == Opcode.PACKED_SWITCH || i.getOpcode() == Opcode.SPARSE_SWITCH) return null;
+        if (i instanceof OffsetInstruction) {
+            int target = mediaTarget(code, at);
+            if (target < 0) return null;
+            return PASTE_GOTOS.contains(i.getOpcode()) ? List.of(target) : List.of(at + 1, target);
+        }
+        return List.of(at + 1);
+    }
+
+    /** Every instruction the code can run from [start] on, or null when that takes a switch or runs off the end. Mirrors galleryReach. */
+    static Set<Integer> pasteReach(List<Instruction> code, int start) {
+        var reach = new LinkedHashSet<Integer>();
+        var pending = new ArrayDeque<Integer>();
+        pending.add(start);
+        while (!pending.isEmpty()) {
+            int i = pending.removeFirst();
+            if (i < 0 || i >= code.size()) return null;
+            if (!reach.add(i)) continue;
+            var next = pasteNext(code, i);
+            if (next == null) return null;
+            pending.addAll(next);
+        }
+        return reach;
+    }
+
+    /** Whether this writes [register], whole or as half of a wide pair. Mirrors galleryWrites. */
+    static boolean pasteWrites(Instruction i, int register) {
+        if (!i.getOpcode().setsRegister() || !(i instanceof OneRegisterInstruction one)) return false;
+        return one.getRegisterA() == register || (i.getOpcode().setsWideRegister() && one.getRegisterA() + 1 == register);
+    }
+
+    /** Every register this may read, erring toward more. Mirrors galleryReads. */
+    static Set<Integer> pasteReads(Instruction i) {
+        String op = i.getOpcode().name();
+        boolean onlyWrites = i.getOpcode().setsRegister() && i.getOpcode() != Opcode.CHECK_CAST && !op.endsWith("_2ADDR");
+        var read = new ArrayList<Integer>();
+        if (i instanceof FiveRegisterInstruction || i instanceof RegisterRangeInstruction) read.addAll(bubbleArgs(i));
+        else if (i instanceof ThreeRegisterInstruction three) {
+            if (!onlyWrites) read.add(three.getRegisterA());
+            read.add(three.getRegisterB());
+            read.add(three.getRegisterC());
+        } else if (i instanceof TwoRegisterInstruction two) {
+            if (!onlyWrites) read.add(two.getRegisterA());
+            read.add(two.getRegisterB());
+        } else if (i instanceof OneRegisterInstruction one) {
+            if (!onlyWrites) read.add(one.getRegisterA());
+        }
+        boolean wide = op.contains("WIDE") || op.contains("LONG") || op.contains("DOUBLE");
+        var out = new HashSet<Integer>();
+        for (int r : read) { out.add(r); if (wide) out.add(r + 1); }
+        return out;
+    }
+
+    /** Whether every way on from [start] writes [register] before it reads it, or ends without touching it. Mirrors galleryFree. */
+    static boolean pasteFree(List<Instruction> code, int start, int register) {
+        var seen = new HashSet<Integer>();
+        var pending = new ArrayDeque<Integer>();
+        pending.add(start);
+        while (!pending.isEmpty()) {
+            int i = pending.removeFirst();
+            if (!seen.add(i)) continue;
+            if (pasteReads(code.get(i)).contains(register)) return false;
+            if (!pasteWrites(code.get(i), register)) pending.addAll(pasteNext(code, i));
+        }
+        return true;
+    }
+
+    /** The listener's own method: one non-static (View, payload) -> payload with a body. Mirrors pasteListener in PastePhoto.kt. */
+    static Method pasteListener(ClassDef cls) {
+        Method only = null;
+        for (var m : cls.getMethods()) {
+            if (AccessFlags.STATIC.isSet(m.getAccessFlags()) || "<init>".equals(m.getName()) || m.getImplementation() == null) continue;
+            var params = new ArrayList<String>();
+            for (var p : m.getParameterTypes()) params.add(p.toString());
+            if (params.size() != 2 || !"Landroid/view/View;".equals(params.get(0)) || !params.get(1).equals(m.getReturnType())) continue;
+            if (only != null) return null;
+            only = m;
+        }
+        return only;
+    }
+
+    /** The payload androidx wraps pasted content in, matched by shape. Mirrors isPastePayload in PastePhoto.kt. */
+    static boolean pastePayload(ClassDef cls) {
+        boolean maker = false;
+        boolean unwrap = false;
+        for (var m : cls.getMethods()) {
+            var params = new ArrayList<String>();
+            for (var p : m.getParameterTypes()) params.add(p.toString());
+            boolean isStatic = AccessFlags.STATIC.isSet(m.getAccessFlags());
+            if (isStatic && cls.getType().equals(m.getReturnType()) && params.equals(List.of(CONTENT_INFO))) maker = true;
+            if (!isStatic && CONTENT_INFO.equals(m.getReturnType()) && params.isEmpty()) unwrap = true;
+        }
+        return maker && unwrap;
+    }
+
+    /** The clip read the listener opens with: the payload's own field, read off the parameter. Mirrors pasteClipRead. */
+    static FieldReference pasteClipField(Method listener, String payload) {
+        var code = instructions(listener);
+        if (listener.getImplementation() == null) return null;
+        int register = parameterRegister(listener, 2);
+        for (int i = 0; i < code.size() - 1; i++) {
+            if (code.get(i).getOpcode() != Opcode.IGET_OBJECT || ((TwoRegisterInstruction) code.get(i)).getRegisterB() != register) continue;
+            if (!(((ReferenceInstruction) code.get(i)).getReference() instanceof FieldReference field)) continue;
+            if (!payload.equals(field.getDefiningClass())) continue;
+            int got = ((TwoRegisterInstruction) code.get(i)).getRegisterA();
+            var call = code.get(i + 1);
+            if (call.getOpcode() != Opcode.INVOKE_INTERFACE || !(call instanceof ReferenceInstruction ri) ||
+                !(ri.getReference() instanceof MethodReference getter)) continue;
+            if (((FiveRegisterInstruction) call).getRegisterCount() != 1 || ((FiveRegisterInstruction) call).getRegisterC() != got) continue;
+            if (!getter.getDefiningClass().equals(field.getType()) || !getter.getParameterTypes().isEmpty() ||
+                !PASTE_CLIP.equals(getter.getReturnType())) continue;
+            return field;
+        }
+        return null;
+    }
+
+    /** The listener's hook fits when it has a local for the clip and nothing reads that local first. Mirrors pasteHooked. */
+    static boolean pasteHooked(Method listener) {
+        if (listener.getImplementation() == null) return false;
+        var code = instructions(listener);
+        return parameterRegister(listener, 0) >= 1 && parameterRegister(listener, 2) <= 15 &&
+            pasteReach(code, 0) != null && pasteFree(code, 0, 0);
+    }
+
+    /** The chat fragment's own result handler, the one that makes the composer's activity result event. Mirrors pasteResult. */
+    static boolean pasteResultMaker(Method method) {
+        if (!hookId(method).equals(method.getDefiningClass() + "->" + PASTE_CHAT_RESULT)) return false;
+        for (var i : instructions(method)) {
+            if (i.getOpcode() != Opcode.INVOKE_STATIC || !(i instanceof ReferenceInstruction ri) ||
+                !(ri.getReference() instanceof MethodReference maker)) continue;
+            if (!ACTIVITY_RESULT_EVENT.equals(maker.getReturnType())) continue;
+            var params = new ArrayList<String>();
+            for (var p : maker.getParameterTypes()) params.add(p.toString());
+            if (params.equals(List.of("Landroid/content/Intent;", "I", "I"))) return true;
+        }
+        return false;
+    }
+
+    /** The chat fragment's own onViewCreated, where the chat first has a view. Mirrors isChatJumpView in ChatJump.kt. */
+    static boolean chatJumpView(Method method) {
+        var params = new ArrayList<String>();
+        for (var p : method.getParameterTypes()) params.add(p.toString());
+        return !AccessFlags.STATIC.isSet(method.getAccessFlags()) && "onViewCreated".equals(method.getName()) &&
+            "V".equals(method.getReturnType()) && params.equals(List.of("Landroid/view/View;", "Landroid/os/Bundle;")) &&
+            method.getImplementation() != null;
+    }
+
+    /**
+     * paste_photo: the listener the chat's text input hands pasted content to, and the chat fragment's view handover. The
+     * text input builds the listener itself, so it's whichever class it makes that the content route's shape fits: a weak
+     * reference to its view, and one method taking a view and androidx's payload whose body reads the clip off it. The
+     * chat fragment also has to carry the result handler the extension hands the photo to. Mirrors findPastePhoto in
+     * PastePhoto.kt.
+     */
+    static List<Method> pastePhotoHooks(List<ClassDef> classes) {
+        var byType = new HashMap<String, ClassDef>();
+        for (var cls : classes) byType.put(cls.getType(), cls);
+        var input = byType.get(TEXT_INPUT_VIEW);
+        if (input == null) return List.of();
+        Method create = null;
+        for (var m : input.getMethods()) {
+            if (!PASTE_INPUT_CONNECTION.equals(hookId(m))) continue;
+            if (create != null) return List.of();
+            create = m;
+        }
+        if (create == null) return List.of();
+        var built = new LinkedHashSet<String>();
+        for (var i : instructions(create)) if (i.getOpcode() == Opcode.NEW_INSTANCE && typeOf(i) != null) built.add(typeOf(i));
+        var listeners = new ArrayList<Method>();
+        for (var type : built) {
+            var cls = byType.get(type);
+            if (cls == null || cls.getInterfaces().size() != 1) continue;
+            Field field = null;
+            int fields = 0;
+            for (var f : cls.getFields()) { field = f; fields++; }
+            if (fields != 1 || !WEAK_REFERENCE.equals(field.getType())) continue;
+            boolean ctor = false;
+            for (var m : cls.getMethods()) {
+                var params = new ArrayList<String>();
+                for (var p : m.getParameterTypes()) params.add(p.toString());
+                if ("<init>".equals(m.getName()) && params.equals(List.of(WEAK_REFERENCE))) ctor = true;
+            }
+            if (!ctor) continue;
+            var listener = pasteListener(cls);
+            if (listener == null) continue;
+            var payload = byType.get(listener.getReturnType());
+            if (payload == null || !pastePayload(payload)) continue;
+            if (pasteClipField(listener, payload.getType()) == null) continue;
+            if (!pasteHooked(listener)) continue;
+            listeners.add(listener);
+        }
+        if (listeners.size() != 1) return List.of();
+        ClassDef chat = null;
+        for (var cls : classes) {
+            String original = null;
+            for (var f : cls.getFields()) if (REDEX_NAME.equals(f.getName())) {
+                original = f.getInitialValue() instanceof StringEncodedValue s ? s.getValue() : null;
+                break;
+            }
+            if (!CHAT_FRAGMENT_NAME.equals(original)) continue;
+            if (chat != null) return List.of();
+            chat = cls;
+        }
+        if (chat == null) return List.of();
+        Method view = null;
+        Method result = null;
+        for (var m : chat.getMethods()) {
+            if (chatJumpView(m)) { if (view != null) return List.of(); view = m; }
+            if (pasteResultMaker(m)) { if (result != null) return List.of(); result = m; }
+        }
+        if (view == null || result == null) return List.of();
+        return List.of(listeners.get(0), view);
     }
 
     static final String PRESENCE_ITEM = "Lcom/facebook/presence/model/PresenceItem;";
@@ -1063,6 +1988,55 @@ final class Media {
         if (fields.size() != 1) return List.of();
         int locked = AccessFlags.STATIC.getValue() | AccessFlags.FINAL.getValue() | AccessFlags.PRIVATE.getValue();
         return (fields.get(0).getAccessFlags() & locked) != 0 ? List.of() : players;
+    }
+
+    /** The class's static (VideoPlayerParams, the class itself, a config) methods with code. Mirrors ChatHeadVideo.kt. */
+    static List<Method> grootMakers(ClassDef cls) {
+        var makers = new ArrayList<Method>();
+        for (var m : cls.getMethods()) {
+            var params = m.getParameterTypes().stream().map(CharSequence::toString).toList();
+            if (AccessFlags.STATIC.isSet(m.getAccessFlags()) && m.getImplementation() != null && params.size() == 3 &&
+                "Lcom/facebook/video/engine/api/VideoPlayerParams;".equals(params.get(0)) && cls.getType().equals(params.get(1)) &&
+                params.get(2).startsWith("L") && !params.get(2).startsWith("Ljava/")) makers.add(m);
+        }
+        return makers;
+    }
+
+    /** The other maker with the same parameters and a different return type, while there's exactly one. */
+    static Method grootTextureSibling(ClassDef cls, Method surface) {
+        var params = surface.getParameterTypes().stream().map(CharSequence::toString).toList();
+        var found = new ArrayList<Method>();
+        for (var m : grootMakers(cls)) {
+            if (!m.getName().equals(surface.getName()) && params.equals(m.getParameterTypes().stream().map(CharSequence::toString).toList()) &&
+                !m.getReturnType().equals(surface.getReturnType())) found.add(m);
+        }
+        return found.size() == 1 ? found.get(0) : null;
+    }
+
+    /**
+     * groot_texture_view: the newer player's SurfaceView maker, while exactly one class has it beside a sibling whose
+     * class implements the maker's interface and holds a TextureView. Mirrors ChatHeadVideo.kt.
+     */
+    static List<Method> grootTexture(List<ClassDef> classes) {
+        var types = new HashMap<String, ClassDef>();
+        var owners = new ArrayList<ClassDef>();
+        for (var cls : classes) {
+            types.put(cls.getType(), cls);
+            if (grootMakers(cls).size() >= 2) owners.add(cls);
+        }
+        var found = new ArrayList<Method>();
+        for (var owner : owners) for (var surface : grootMakers(owner)) {
+            var texture = grootTextureSibling(owner, surface);
+            if (texture == null) continue;
+            var face = types.get(surface.getReturnType());
+            var made = types.get(texture.getReturnType());
+            if (face == null || made == null || !AccessFlags.INTERFACE.isSet(face.getAccessFlags())) continue;
+            if (!made.getInterfaces().contains(surface.getReturnType())) continue;
+            boolean holds = false;
+            for (var f : made.getFields()) if ("Landroid/view/TextureView;".equals(f.getType()) && !AccessFlags.STATIC.isSet(f.getAccessFlags())) holds = true;
+            if (holds && surface.getImplementation().getRegisterCount() > 3) found.add(surface);
+        }
+        return found.size() == 1 ? found : List.of();
     }
 
     /**
@@ -1221,14 +2195,160 @@ final class Media {
         return copies ? List.of(lists.get(0), arrays.get(0)) : List.of();
     }
 
-    /** menu_blur: DialogFragment's onStart, while exactly one class has the DialogFragment shape. Mirrors MenuBlur.kt. */
+    static final String VIEW_ONCE_PROP = "showViewOnceToggle";
+    static final String VIEW_ONCE_STRING_ARRAY = "[Ljava/lang/String;";
+    static final String VIEW_ONCE_BIT_SET = "Ljava/util/BitSet;";
+    static final String VIEW_ONCE_BIT_SET_SET = "Ljava/util/BitSet;->set(I)V";
+    static final String VIEW_ONCE_CAPABILITIES = "Lcom/facebook/xapp/messaging/capability/vector/Capabilities;";
+
+    /** The builder that counts the View once prop, the component it builds and the prop's index. Mirrors ViewOnceGate. */
+    record ViewOnceGate(String builder, String component, int prop) {}
+
+    static FieldReference viewOnceField(Instruction i) {
+        return i instanceof ReferenceInstruction r && r.getReference() instanceof FieldReference f ? f : null;
+    }
+
+    /**
+     * The required prop names a generated Litho builder packs into one string array, in the order the array takes them
+     * rather than the order Redex loaded them. Null when it packs none, or packs a register it didn't load itself.
+     * Mirrors requiredProps in ViewOnceAnywhere.kt.
+     */
+    static List<String> viewOnceRequiredProps(Method m) {
+        if (m.getImplementation() == null) return null;
+        var loaded = new HashMap<Integer, String>();
+        for (var i : instructions(m)) {
+            if (i.getOpcode() == Opcode.CONST_STRING || i.getOpcode() == Opcode.CONST_STRING_JUMBO) {
+                if (!(i instanceof ReferenceInstruction r) || !(r.getReference() instanceof StringReference s)) return null;
+                loaded.put(register(i), s.getString());
+                continue;
+            }
+            if (i.getOpcode() != Opcode.FILLED_NEW_ARRAY && i.getOpcode() != Opcode.FILLED_NEW_ARRAY_RANGE) continue;
+            if (!(i instanceof ReferenceInstruction r) || !(r.getReference() instanceof TypeReference t) ||
+                !VIEW_ONCE_STRING_ARRAY.equals(t.getType())) continue;
+            var props = new ArrayList<String>();
+            for (var packed : callArgs(i)) {
+                var name = loaded.get(packed);
+                if (name == null) return null;
+                props.add(name);
+            }
+            return props;
+        }
+        return null;
+    }
+
+    /** A builder constructor that keeps what it counted, each in a field of its own class. Mirrors keepsProps. */
+    static boolean viewOnceKeepsProps(Method m) {
+        if (m.getImplementation() == null) return false;
+        boolean names = false, bits = false;
+        for (var i : instructions(m)) {
+            if (i.getOpcode() != Opcode.IPUT_OBJECT) continue;
+            var field = viewOnceField(i);
+            if (field == null || !field.getDefiningClass().equals(m.getDefiningClass())) continue;
+            if (VIEW_ONCE_STRING_ARRAY.equals(field.getType())) names = true;
+            if (VIEW_ONCE_BIT_SET.equals(field.getType())) bits = true;
+        }
+        return names && bits;
+    }
+
+    /** The one generated builder in the app that counts the View once prop. Mirrors viewOncePropOf. */
+    static ViewOnceGate viewOncePropOf(List<ClassDef> classes) {
+        var gates = new ArrayList<ViewOnceGate>();
+        for (var cls : classes) for (var m : cls.getMethods()) {
+            if (!"<init>".equals(m.getName()) || m.getParameterTypes().size() != 2) continue;
+            String component = m.getParameterTypes().get(1).toString();
+            if (!component.startsWith("L")) continue;
+            var props = viewOnceRequiredProps(m);
+            if (props == null || new HashSet<>(props).size() != props.size()) continue;
+            int prop = props.indexOf(VIEW_ONCE_PROP);
+            if (prop < 0 || !viewOnceKeepsProps(m)) continue;
+            var gate = new ViewOnceGate(m.getDefiningClass(), component, prop);
+            if (!gates.contains(gate)) gates.add(gate);
+        }
+        return gates.size() == 1 ? gates.get(0) : null;
+    }
+
+    /**
+     * Where a method writes the gallery's View once prop, which is the only place its answer can still be changed: the
+     * boolean write into the component, then the constant and the BitSet.set that name the prop. -1 unless there is
+     * exactly one such write and its value is a local the hook can hand on and take back. Mirrors viewOnceSite.
+     */
+    static int viewOnceSite(Method m, ViewOnceGate gate) {
+        if (m.getImplementation() == null) return -1;
+        var code = instructions(m);
+        int local = parameterRegister(m, 0);
+        int site = -1;
+        for (int i = 0; i + 2 < code.size(); i++) {
+            if (code.get(i).getOpcode() != Opcode.IPUT_BOOLEAN) continue;
+            var field = viewOnceField(code.get(i));
+            if (field == null || !gate.component().equals(field.getDefiningClass()) || !"Z".equals(field.getType())) continue;
+            var index = code.get(i + 1);
+            var set = code.get(i + 2);
+            if (index.getOpcode() != Opcode.CONST_4 && index.getOpcode() != Opcode.CONST_16 && index.getOpcode() != Opcode.CONST) continue;
+            if (!(index instanceof NarrowLiteralInstruction lit) || lit.getNarrowLiteral() != gate.prop()) continue;
+            if (set.getOpcode() != Opcode.INVOKE_VIRTUAL && set.getOpcode() != Opcode.INVOKE_VIRTUAL_RANGE) continue;
+            if (!VIEW_ONCE_BIT_SET_SET.equals(ref(set))) continue;
+            var args = callArgs(set);
+            if (args.size() < 2 || args.get(1) != register(index)) continue;
+            int value = ((TwoRegisterInstruction) code.get(i)).getRegisterA();
+            if (value > 15 || value >= local) continue;
+            if (site >= 0) return -1;
+            site = i;
+        }
+        return site;
+    }
+
+    /**
+     * view_once_anywhere: the chat composer's gallery plugin, the one method that takes the capability vector, makes the
+     * gallery component's builder and writes the View once prop once. The other two gallery surfaces write the prop from
+     * a plain answer of their own, so they're left alone. Mirrors findViewOnceAnywhere in ViewOnceAnywhere.kt.
+     */
+    static List<Method> viewOnceAnywhere(List<ClassDef> classes) {
+        var gate = viewOncePropOf(classes);
+        if (gate == null) return List.of();
+        boolean built = false;
+        for (var cls : classes) if (gate.component().equals(cls.getType())) built = true;
+        if (!built) return List.of();
+        var hosts = new ArrayList<Method>();
+        for (var cls : classes) for (var m : cls.getMethods()) {
+            boolean vector = false;
+            for (var p : m.getParameterTypes()) if (VIEW_ONCE_CAPABILITIES.contentEquals(p)) vector = true;
+            if (!vector || viewOnceSite(m, gate) < 0) continue;
+            boolean makes = false;
+            for (var i : instructions(m)) if (i.getOpcode() == Opcode.NEW_INSTANCE && gate.builder().equals(typeOf(i))) makes = true;
+            if (makes) hosts.add(m);
+        }
+        return hosts.size() == 1 ? hosts : List.of();
+    }
+
+    /** The menu a long press on a message opens on 587, which Messenger draws inside the chat with no dialog. */
+    static final String REACTIONS_BAR = "Lcom/facebook/xapp/messaging/reactions/sendbar/fragment/ReactionsBarFragment;";
+
+    /**
+     * menu_blur: DialogFragment's onStart, while exactly one class has the DialogFragment shape, and ReactionsBarFragment's
+     * onViewCreated(View, Bundle) when there's exactly one. Mirrors MenuBlur.kt's findMenuBlur.
+     */
     static List<Method> menuBlur(List<ClassDef> classes) {
         var fragments = new ArrayList<ClassDef>();
         for (var cls : classes) if (dialogFragment(cls)) fragments.add(cls);
         if (fragments.size() != 1) return List.of();
         var sites = new ArrayList<Method>();
         for (var method : fragments.get(0).getMethods()) if (menuBlurSite(method) >= 0) sites.add(method);
-        return sites.size() == 1 ? sites : List.of();
+        var found = new ArrayList<Method>(sites.size() == 1 ? sites : List.of());
+        var inChat = new ArrayList<Method>();
+        for (var cls : classes) {
+            if (!REACTIONS_BAR.equals(cls.getType())) continue;
+            for (var method : cls.getMethods()) if (reactionsBarView(method)) inChat.add(method);
+        }
+        if (inChat.size() == 1) found.addAll(inChat);
+        return found;
+    }
+
+    /** ReactionsBarFragment's own onViewCreated(View, Bundle), with a body. Mirrors MenuBlur.kt's isReactionsBarView. */
+    static boolean reactionsBarView(Method method) {
+        return REACTIONS_BAR.equals(method.getDefiningClass()) && "onViewCreated".equals(method.getName())
+            && "V".equals(method.getReturnType())
+            && List.of("Landroid/view/View;", "Landroid/os/Bundle;").equals(method.getParameterTypes().stream().map(CharSequence::toString).toList())
+            && !AccessFlags.STATIC.isSet(method.getAccessFlags()) && method.getImplementation() != null;
     }
 
     /**
@@ -1490,5 +2610,139 @@ final class Media {
         found.put("font_by_name", asked);
         found.put("font_input", inputs);
         return found;
+    }
+
+    static final String STRANGER_THREAD_KEY = "Lcom/facebook/messaging/model/threadkey/ThreadKey;";
+    static final String STRANGER_USER = "Lcom/facebook/user/model/User;";
+    static final String STRANGER_MESSAGES = "Lcom/facebook/messaging/model/messages/MessagesCollection;";
+
+    /**
+     * The compose fragment's send and the type of the field its thread key comes from, or null. Mirrors
+     * ConfirmStrangers.kt's confirmStrangersSite: static, void, handed its own class, the trace mark first with nothing
+     * branching onto it in a register of four bits that isn't the fragment's, and one field read off the fragment that
+     * the thread key is read from within the next two.
+     */
+    static String strangerParams(Method method) {
+        if (!AccessFlags.STATIC.isSet(method.getAccessFlags()) || !"V".equals(method.getReturnType())) return null;
+        var types = method.getParameterTypes();
+        if (types.size() != 1 || !types.get(0).toString().equals(method.getDefiningClass()) || method.getImplementation() == null) return null;
+        var code = instructions(method);
+        if (code.isEmpty() || code.get(0).getOpcode() != Opcode.CONST_STRING) return null;
+        if (!(((ReferenceInstruction) code.get(0)).getReference() instanceof StringReference mark) || !SEND_CLICKED.equals(mark.getString())) return null;
+        int fragment = method.getImplementation().getRegisterCount() - 1;
+        int scratch = ((OneRegisterInstruction) code.get(0)).getRegisterA();
+        if (scratch > 15 || scratch == fragment || mediaTargets(method).contains(0)) return null;
+        var params = new HashSet<String>();
+        String type = null;
+        for (int at = 0; at < code.size(); at++) {
+            var read = code.get(at);
+            if (read.getOpcode() != Opcode.IGET_OBJECT || !(((ReferenceInstruction) read).getReference() instanceof FieldReference field)) continue;
+            if (!field.getDefiningClass().equals(method.getDefiningClass()) || !field.getType().startsWith("L")) continue;
+            if (((TwoRegisterInstruction) read).getRegisterB() != fragment) continue;
+            int holder = ((TwoRegisterInstruction) read).getRegisterA();
+            for (int next = at + 1; next <= Math.min(at + 2, code.size() - 1); next++) {
+                var keyRead = code.get(next);
+                if (keyRead.getOpcode() != Opcode.IGET_OBJECT || !(((ReferenceInstruction) keyRead).getReference() instanceof FieldReference key)) continue;
+                if (!STRANGER_THREAD_KEY.equals(key.getType()) || !key.getDefiningClass().equals(field.getType()) || ((TwoRegisterInstruction) keyRead).getRegisterB() != holder) continue;
+                params.add(field.getDefiningClass() + "->" + field.getName() + ":" + field.getType());
+                type = field.getType();
+                break;
+            }
+        }
+        return params.size() == 1 ? type : null;
+    }
+
+    /** confirm_strangers: the methods the control hooks. Mirrors findConfirmStrangers in ConfirmStrangers.kt. */
+    static List<Method> confirmStrangers(List<ClassDef> classes) {
+        var sends = new LinkedHashMap<Method, String>();
+        for (var cls : classes) for (var method : cls.getMethods()) {
+            String params = strangerParams(method);
+            if (params != null) sends.put(method, params);
+        }
+        var known = new HashSet<String>();
+        if (!sends.isEmpty()) for (var cls : classes) {
+            if (!sends.containsValue(cls.getType())) continue;
+            int keys = 0, users = 0, messages = 0;
+            for (Field field : cls.getFields()) {
+                if (AccessFlags.STATIC.isSet(field.getAccessFlags())) continue;
+                if (STRANGER_THREAD_KEY.equals(field.getType())) keys++;
+                if (STRANGER_USER.equals(field.getType())) users++;
+                if (STRANGER_MESSAGES.equals(field.getType())) messages++;
+            }
+            if (keys == 1 && users == 1 && messages == 1) known.add(cls.getType());
+        }
+        var found = new ArrayList<Method>();
+        for (var send : sends.entrySet()) if (known.contains(send.getValue())) found.add(send.getKey());
+        return found;
+    }
+
+    static final String SCREEN_RECORD_OBSERVER = "Lcom/facebook/screenshot/ScreenRecordContentObserver;";
+    static final String CHAT_HEAD_SERVICE = "Lcom/facebook/messaging/chatheads/service/ChatHeadService;";
+    static final String INSTANTS_FILTER_SHEET = "Lcom/facebook/messaging/quicksnap/consumption/viewer/uicomponents/MsgrInstantsFilterDetailsSheet;";
+    static final String ADD_SCREEN_RECORDING_CALLBACK =
+        "Landroid/view/WindowManager;->addScreenRecordingCallback(Ljava/util/concurrent/Executor;Ljava/util/function/Consumer;)I";
+
+    /**
+     * allow_screenshot's recording sites (#262): the media store recording observer's instance onChange(boolean, Uri), the
+     * chat head service's instance (Intent) step that loads EXTRA_SCREENSHOT_BLOCKED and calls getBooleanExtra, the Instants
+     * filter details sheet's instance no-argument step that loads FLAG_SECURE and calls Window.addFlags, all void, and
+     * Android 15's recording Consumer: of the classes implementing Consumer whose only instance field has the type of the
+     * one class calling addScreenRecordingCallback, the single one with one instance void accept(Object) and no switch in
+     * it. Mirrors ScreenRecording.kt.
+     */
+    static List<Method> screenRecordingSites(List<ClassDef> classes) {
+        var sites = new ArrayList<Method>();
+        var detectors = new LinkedHashSet<String>();
+        var named = Set.of(SCREEN_RECORD_OBSERVER, CHAT_HEAD_SERVICE, INSTANTS_FILTER_SHEET);
+        for (var cls : classes) for (var method : cls.getMethods()) {
+            var impl = method.getImplementation();
+            if (impl == null) continue;
+            String type = cls.getType();
+            boolean site = named.contains(type);
+            boolean secure = false, addFlags = false, booleanExtra = false, extra = false;
+            for (var i : impl.getInstructions()) {
+                if (site && i instanceof NarrowLiteralInstruction lit && lit.getNarrowLiteral() == 0x2000) secure = true;
+                if (!(i instanceof ReferenceInstruction ri)) continue;
+                if (ri.getReference() instanceof MethodReference mr) {
+                    if ("addScreenRecordingCallback".equals(mr.getName()) && ADD_SCREEN_RECORDING_CALLBACK.equals(mr.toString())) detectors.add(type);
+                    if (site && "Landroid/view/Window;->addFlags(I)V".equals(mr.toString())) addFlags = true;
+                    if (site && "Landroid/content/Intent;->getBooleanExtra(Ljava/lang/String;Z)Z".equals(mr.toString())) booleanExtra = true;
+                } else if (site && ri.getReference() instanceof StringReference sr &&
+                    "com.facebook.orca.chatheads.EXTRA_SCREENSHOT_BLOCKED".equals(sr.getString())) extra = true;
+            }
+            if (!site || !"V".equals(method.getReturnType()) || AccessFlags.STATIC.isSet(method.getAccessFlags())) continue;
+            var params = new ArrayList<String>();
+            for (var t : method.getParameterTypes()) params.add(t.toString());
+            if ((type.equals(SCREEN_RECORD_OBSERVER) && "onChange".equals(method.getName()) && params.equals(List.of("Z", "Landroid/net/Uri;"))) ||
+                (type.equals(CHAT_HEAD_SERVICE) && params.equals(List.of("Landroid/content/Intent;")) && extra && booleanExtra) ||
+                (type.equals(INSTANTS_FILTER_SHEET) && params.isEmpty() && secure && addFlags)) sites.add(method);
+        }
+        if (detectors.size() != 1) return sites;
+        String detector = detectors.iterator().next();
+        var consumers = new ArrayList<Method>();
+        for (var cls : classes) {
+            if (!cls.getInterfaces().contains("Ljava/util/function/Consumer;")) continue;
+            var fields = new ArrayList<String>();
+            for (Field field : cls.getFields()) if (!AccessFlags.STATIC.isSet(field.getAccessFlags())) fields.add(field.getType());
+            if (!fields.equals(List.of(detector))) continue;
+            Method accept = null;
+            int accepts = 0;
+            for (var m : cls.getMethods()) {
+                if (m.getImplementation() == null || !"accept".equals(m.getName()) || !"V".equals(m.getReturnType()) ||
+                    AccessFlags.STATIC.isSet(m.getAccessFlags())) continue;
+                var params = new ArrayList<String>();
+                for (var t : m.getParameterTypes()) params.add(t.toString());
+                if (!params.equals(List.of("Ljava/lang/Object;"))) continue;
+                accept = m;
+                accepts++;
+            }
+            if (accepts != 1) continue;
+            boolean switches = false;
+            for (var i : accept.getImplementation().getInstructions())
+                if (i.getOpcode() == Opcode.PACKED_SWITCH || i.getOpcode() == Opcode.SPARSE_SWITCH) switches = true;
+            if (!switches) consumers.add(accept);
+        }
+        if (consumers.size() == 1) sites.add(consumers.get(0));
+        return sites;
     }
 }

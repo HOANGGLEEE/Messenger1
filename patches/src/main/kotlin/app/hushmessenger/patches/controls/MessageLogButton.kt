@@ -27,6 +27,8 @@ internal const val MESSAGE_LOG_BUTTON_BUILD = "$MESSAGE_LOG_BUTTON_CLASS->button
 internal const val MESSAGE_LOG_BUTTON_ID_OF = "$MESSAGE_LOG_BUTTON_CLASS->buttonId(Ljava/lang/Object;)Ljava/lang/String;"
 /** MessageLogButton.ID, the button's id in the bar. */
 internal const val MESSAGE_LOG_BUTTON_ID = "HushMessageLog"
+/** #266: Hide the new message button, a control of its own on the same bar call, which drops that button from the list. */
+internal const val HIDE_NEW_MESSAGE = "hide_new_message"
 /** MessageLogButton.COMPOSER, the id Messenger gives its new message button. */
 internal const val COMPOSER_BUTTON_ID = "ComposerButton"
 internal const val TOOLBAR_SPEC = "messaging.navigation.home.tabs.tabtoolbarbutton.TabToolbarButtonInterfaceSpec"
@@ -117,13 +119,15 @@ internal fun Method.messageLogBarSite(): LogBarSite? {
     return if (scratch.size == 2) LogBarSite(site, list, scratch) else null
 }
 
+internal val logBars = methodCheck { _, m ->
+    m.returnType == "Ljava/util/List;" && m.parameterTypes.isEmpty() && !AccessFlags.STATIC.isSet(m.accessFlags) &&
+        m.implementation != null && m.logStrings().containsAll(BAR_STRINGS)
+}
+
 /** Reads the recipe from the one bar that builds the new message button, or null. */
 internal fun resolveMessageLogButtonRecipe(classes: Iterable<ClassDef>): MessageLogButtonRecipe? {
     val byType = classes.associateBy { it.type }
-    val bar = classes.flatMap { it.methods }.filter { m ->
-        m.returnType == "Ljava/util/List;" && m.parameterTypes.isEmpty() && !AccessFlags.STATIC.isSet(m.accessFlags) &&
-            m.implementation != null && m.logStrings().containsAll(BAR_STRINGS)
-    }.singleOrNull() ?: return null
+    val bar = logBars.methods(classes).singleOrNull() ?: return null
     val barClass = byType[bar.definingClass] ?: return null
     // The bar's tap handler gets each button's id second, and the new message button's id is one it knows.
     val click = barClass.methods.singleOrNull { m ->
@@ -243,13 +247,17 @@ private fun logButtonRequire(condition: Boolean, detail: String) {
 internal fun MutableMethod.validateMessageLogBar(): MessageLogButtonRecipe {
     val recipe = messageLogButtonRecipe
     logButtonRequire(recipe != null && recipe.bar.hookId() == hookId(), "no button recipe")
-    logButtonRequire(messageLogBarSite() == recipe!!.site, "button list return")
+    // Select all chats puts its button in ahead of the same return, so the return may sit further down than it did.
+    val stock = recipe!!.site
+    logButtonRequire(messageLogBarSite()?.copy(site = stock.site) == stock, "button list return")
     return recipe
 }
 
 internal fun MutableMethod.injectMessageLogBar() {
     val recipe = validateMessageLogBar()
-    val site = recipe.site
+    // Keep a message log and Hide the new message button share this call, so a second pass leaves the first one's alone.
+    if (logCode().any { it.opcode == Opcode.INVOKE_STATIC && it.logRef()?.toString() == MESSAGE_LOG_BUTTON_ADD }) return
+    val site = messageLogBarSite()!!
     val (a, b) = site.scratch
     addInstructions(site.site, """
         move-object/from16 v$a, p0
@@ -316,6 +324,14 @@ internal fun messageLogButtonBuilder(stub: MutableMethod, recipe: MessageLogButt
         return-object v0
     """.trimIndent())
     return built
+}
+
+/** Whether [messageLogButtonIdReader] already wrote this buttonId body, as the other control sharing it does. */
+internal fun Method.isMessageLogIdReader(recipe: MessageLogButtonRecipe): Boolean {
+    val code = logCode()
+    return hookId() == MESSAGE_LOG_BUTTON_ID_OF && code.firstOrNull()?.opcode == Opcode.INSTANCE_OF &&
+        (code[0].logRef() as? TypeReference)?.type == recipe.button &&
+        code.any { it.opcode == Opcode.IGET_OBJECT && (it.logRef() as? FieldReference)?.logId() == recipe.idField }
 }
 
 /** The buttonId(button) stub's replacement: the id a top bar button keeps, or null for anything else. */

@@ -28,6 +28,7 @@ import static org.junit.Assert.*;
 public class MessageLogTest {
     private SoftwareVault softwareVault;
     private java.util.function.LongConsumer retryLater;
+    private Runnable drainSoon;
     private final List<Long> retries = new ArrayList<>();
     private MessageLogExport.Shelf shelf;
 
@@ -42,6 +43,9 @@ public class MessageLogTest {
         retryLater = MessageLog.retryLater;
         retries.clear();
         MessageLog.retryLater = retries::add;
+        // The same for the write that follows a queued message: these tests write by calling drain themselves.
+        drainSoon = MessageLog.drainSoon;
+        MessageLog.drainSoon = () -> { };
         // With the switch still off, this drops anything an earlier test left queued, and a retry left waiting.
         MessageLog.retry();
         MessageLog.forgetCaptures();
@@ -57,6 +61,7 @@ public class MessageLogTest {
     @After public void tidy() {
         MessageLogExport.shelf = shelf;
         MessageLog.retryLater = retryLater;
+        MessageLog.drainSoon = drainSoon;
         logFile().delete();
         damagedFile().delete();
         deleteNamesAndPictures();
@@ -1017,6 +1022,8 @@ public class MessageLogTest {
     }
 
     @Test public void capturingNeverWaitsForAWriteInProgress() throws Exception {
+        // This one is about the log's own thread, so its writes go there as they do in Messenger.
+        MessageLog.drainSoon = drainSoon;
         java.util.concurrent.CountDownLatch writing = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
         MessageLog.vault = new MessageLog.Vault() {
@@ -1030,7 +1037,12 @@ public class MessageLogTest {
         };
         try {
             MessageLog.record("slow write", "t", null);
-            assertTrue(writing.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            if (!writing.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                fail("the write never started: drainSoon " + drainSoon.getClass().getName() + ", would use "
+                    + Settings.wouldUse(MessageLog.KEY) + ", started " + HostScreens.started + ", failed " + HostScreens.failed
+                    + ", retries " + retries + ", hook errors " + Settings.hookErrors + ", entries " + MessageLog.entries().size()
+                    + ", " + writerState() + ", log thread " + writerStack());
+            }
             // The writer holds the file now; a new notification must still return at once.
             Thread capture = new Thread(() -> MessageLog.record("during the write", "t", null));
             capture.start();
@@ -1042,6 +1054,34 @@ public class MessageLogTest {
         long deadline = System.currentTimeMillis() + 10_000;
         while (MessageLog.entries().size() < 2 && System.currentTimeMillis() < deadline) Thread.sleep(20);
         assertEquals("during the write", MessageLog.entries().get(0).text);
+    }
+
+    /** Whether a write was already marked as set up, and what waits in the queue. */
+    private static String writerState() {
+        try {
+            java.lang.reflect.Field scheduled = MessageLog.class.getDeclaredField("drainScheduled");
+            scheduled.setAccessible(true);
+            java.lang.reflect.Field pending = MessageLog.class.getDeclaredField("PENDING");
+            pending.setAccessible(true);
+            Object queue = pending.get(null);
+            synchronized (queue) {
+                return "drain scheduled " + scheduled.get(null) + ", queued " + ((java.util.Collection<?>) queue).size()
+                    + ", safe mode " + CrashGuard.isSafeMode() + ", installed " + Settings.installed.contains(MessageLog.KEY);
+            }
+        } catch (ReflectiveOperationException unreadable) {
+            return "state unreadable: " + unreadable;
+        }
+    }
+
+    /** Where the log's own thread is now, for a failure that says what kept it from a write. */
+    private static String writerStack() {
+        StringBuilder out = new StringBuilder();
+        for (java.util.Map.Entry<Thread, StackTraceElement[]> each : Thread.getAllStackTraces().entrySet()) {
+            if (!each.getKey().getName().equals("HushMessageLog")) continue;
+            out.append(each.getKey().getState());
+            for (StackTraceElement frame : each.getValue()) out.append("\n  at ").append(frame);
+        }
+        return out.length() == 0 ? "no log thread" : out.toString();
     }
 
     @Test public void aPhotoIsLoggedWithWhatItsNotificationLineSaysAndItsPictureSealed() throws Exception {
@@ -1092,131 +1132,6 @@ public class MessageLogTest {
         } finally {
             manager.cancelAll();
         }
-    }
-
-    @Test public void aGroupPhotoWithCaptionAndNotedNamesStillKeepsItsImage() throws Exception {
-        Context context = Settings.appContext;
-        byte[] image = {1, 2, 3, 4};
-        android.net.Uri uri = android.net.Uri.parse("content://app.hushmessenger.test/group-image");
-        org.robolectric.Shadows.shadowOf(context.getContentResolver()).registerInputStreamSupplier(uri,
-            () -> new java.io.ByteArrayInputStream(image));
-        String caption = "Huy Hoàng đã gửi một ảnh.";
-        android.app.Notification.MessagingStyle.Message photo = new android.app.Notification.MessagingStyle.Message(
-            caption, 1, new android.app.Person.Builder().setName("Huy Hoàng").build()).setData("image/jpeg", uri);
-        photo.getExtras().putString("msgId", "group-photo");
-        android.app.Notification notification = new android.app.Notification.Builder(context, "chats")
-            .setSmallIcon(android.R.drawable.sym_def_app_icon).setStyle(new android.app.Notification.MessagingStyle(
-                new android.app.Person.Builder().setName("Me").build()).setGroupConversation(true)
-                .setConversationTitle("test").addMessage(photo)).build();
-        android.app.NotificationManager manager = context.getSystemService(android.app.NotificationManager.class);
-        manager.notify("GROUP:77", 1, notification);
-        try {
-            MessageLog.noteNames("GROUP:77", "group-photo", caption, notification);
-            String summary = ChatNotifications.imageSummary(context);
-            assertTrue(summary, summary.contains("group_image_lines=1"));
-            assertFalse(summary.contains("Huy Hoàng"));
-            assertFalse(summary.contains("group-photo"));
-            assertFalse(summary.contains(uri.toString()));
-            MessageLog.storeNow(caption, "GROUP:77", "group-photo");
-            MessageLog.Entry entry = MessageLog.entries().get(0);
-            assertTrue(entry.attachment);
-            assertEquals("Huy Hoàng", entry.sender);
-            assertEquals("test", entry.chat);
-            assertArrayEquals(image, MessageLogMedia.open(context, entry.media));
-            assertTrue(MessageLog.markNow("group-photo", "GROUP:77", caption));
-            manager.cancelAll();
-            entry = MessageLog.entries().get(0);
-            assertTrue(entry.unsent);
-            assertArrayEquals(image, MessageLogMedia.open(context, entry.media));
-        } finally { manager.cancelAll(); }
-    }
-
-    @Test @Config(sdk = 36)
-    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
-    public void bigPictureAndPictureIconAreKeptWhenThePhotoArrivesAfterItsText() throws Exception {
-        Context context = Settings.appContext;
-        android.app.NotificationManager manager = context.getSystemService(android.app.NotificationManager.class);
-        android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(4, 3, android.graphics.Bitmap.Config.ARGB_8888);
-        image.eraseColor(android.graphics.Color.BLUE);
-        java.io.ByteArrayOutputStream encoded = new java.io.ByteArrayOutputStream();
-        assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, encoded));
-        try {
-            for (boolean icon : new boolean[] {false, true}) {
-                String id = icon ? "icon-photo" : "bitmap-photo";
-                MessageLog.storeNow("Đã gửi một ảnh", "GROUP:77", id);
-                android.os.Bundle extras = new android.os.Bundle();
-                extras.putString("msgId", id);
-                if (icon) extras.putParcelable(android.app.Notification.EXTRA_PICTURE_ICON,
-                    android.graphics.drawable.Icon.createWithBitmap(image));
-                else extras.putParcelable(android.app.Notification.EXTRA_PICTURE, image);
-                manager.notify("GROUP:77", 1, new android.app.Notification.Builder(context, "chats")
-                    .setSmallIcon(android.R.drawable.sym_def_app_icon).setContentText("Đã gửi một ảnh").addExtras(extras).build());
-                assertTrue(MessageLog.markNow(id, "GROUP:77", "Đã gửi một ảnh"));
-                manager.cancelAll();
-                MessageLog.Entry entry = MessageLog.entries().get(0);
-                assertTrue(entry.unsent);
-                assertTrue(entry.attachment);
-                assertArrayEquals(encoded.toByteArray(), MessageLogMedia.open(context, entry.media));
-            }
-        } finally {
-            manager.cancelAll();
-            image.recycle();
-        }
-    }
-
-    @Test @Config(sdk = 36)
-    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
-    public void aGroupNotificationsBigPictureBelongsToItsNewestMessageAndNeverItsAvatar() throws Exception {
-        Context context = Settings.appContext;
-        android.app.NotificationManager manager = context.getSystemService(android.app.NotificationManager.class);
-        android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(4, 3, android.graphics.Bitmap.Config.ARGB_8888);
-        android.app.Person sender = new android.app.Person.Builder().setName("Huy Hoàng").build();
-        android.app.Notification.MessagingStyle.Message older = new android.app.Notification.MessagingStyle.Message("older", 1, sender);
-        older.getExtras().putString("msgId", "older");
-        android.app.Notification.MessagingStyle.Message newer = new android.app.Notification.MessagingStyle.Message("newer", 2, sender);
-        newer.getExtras().putString("msgId", "newer");
-        android.app.Notification notification = new android.app.Notification.Builder(context, "chats")
-            .setSmallIcon(android.R.drawable.sym_def_app_icon).setLargeIcon(image).setStyle(new android.app.Notification.MessagingStyle(
-                new android.app.Person.Builder().setName("Me").build()).setConversationTitle("test").setGroupConversation(true)
-                .addMessage(older).addMessage(newer)).build();
-        notification.extras.putParcelable(android.app.Notification.EXTRA_PICTURE, image);
-        manager.notify("GROUP:77", 1, notification);
-        try {
-            MessageLog.storeNow("older", "GROUP:77", "older");
-            assertEquals("", MessageLog.entries().get(0).media);
-            MessageLog.storeNow("newer", "GROUP:77", "newer");
-            assertFalse(MessageLog.entries().get(0).media.isEmpty());
-            notification.extras.remove(android.app.Notification.EXTRA_PICTURE);
-            notification.extras.putString("msgId", "avatar-only");
-            notification.extras.remove(android.app.Notification.EXTRA_MESSAGES);
-            manager.notify("GROUP:77", 1, notification);
-            MessageLog.storeNow("avatar", "GROUP:77", "avatar-only");
-            assertEquals("", MessageLog.entries().get(0).media);
-        } finally {
-            manager.cancelAll();
-            image.recycle();
-        }
-    }
-
-    @Test public void aNativeGroupPreviewFileIsJoinedByMessageIdAndSurvivesUnsend() throws Exception {
-        Context context = Settings.appContext;
-        File file = File.createTempFile("group-photo", ".jpg", context.getCacheDir());
-        byte[] image = {1, 2, 3, 4};
-        Files.write(file.toPath(), image);
-        try {
-            MessageLog.storeNow("Huy Hoàng đã gửi một ảnh.", "GROUP:77", "native-photo");
-            assertTrue(MessageLog.markNow("native-photo", "GROUP:77", null));
-            MessageLog.recordImage("native-photo", "GROUP:77", file);
-            // Android permits unlinking an open file; Windows keeps it locked until the worker closes it.
-            file.delete();
-            long deadline = System.currentTimeMillis() + 10_000;
-            while (MessageLog.entries().get(0).media.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(20);
-            MessageLog.Entry entry = MessageLog.entries().get(0);
-            assertTrue(entry.unsent);
-            assertTrue(entry.attachment);
-            assertArrayEquals(image, MessageLogMedia.open(context, entry.media));
-            assertEquals(1, MessageLog.entries().size());
-        } finally { file.delete(); }
     }
 
     @Test public void aPictureGoesWhenItsMessageLeavesTheLog() throws Exception {

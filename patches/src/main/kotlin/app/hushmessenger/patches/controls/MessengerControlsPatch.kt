@@ -2,10 +2,17 @@ package app.hushmessenger.patches.controls
 
 import app.hushmessenger.patches.MessengerTarget
 import app.hushmessenger.patches.coexist.validateVersionCode
-import app.morphe.patcher.patch.BytecodePatch
+import app.hushmessenger.patches.messengerClasses
+import app.morphe.patcher.patch.Patch
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
-import app.morphe.patcher.patch.resourcePatch
+import app.morphe.patcher.patch.classDefBy
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.decode
+import app.morphe.patcher.patch.document
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.packageMetadata
+import app.morphe.patcher.patch.patch
+import app.morphe.patcher.patch.resourceFile
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import com.android.tools.smali.dexlib2.iface.Method
 import org.w3c.dom.Document
@@ -53,7 +60,7 @@ internal fun Document.addSettingsEntry() {
         "theme" to "@android:style/Theme.Material.NoActionBar")
 }
 
-internal val settingsResources = resourcePatch(description = "Install HushMessenger settings") {
+internal val settingsResources = patch(description = "Install HushMessenger settings") {
     execute {
         validateVersionCode(packageMetadata.versionCode)
         nativeBubbleActivityVerified = document("AndroidManifest.xml").use {
@@ -63,9 +70,9 @@ internal val settingsResources = resourcePatch(description = "Install HushMessen
         document("AndroidManifest.xml").use { it.addSettingsAccess() }
         // One decode call: patcher 2 loads the whole APK again for each one.
         decode(*MANIFEST_STRINGS.keys.toTypedArray())
-        if (!get(DEFAULT_STRINGS, false).exists()) throw PatchException("Messenger controls: Messenger has no $DEFAULT_STRINGS for the labels")
-        for ((path, strings) in MANIFEST_STRINGS) if (get(path, false).exists()) document(path).use { it.addStrings(strings) }
-        val icon = get(SETTINGS_ICON_PATH)
+        if (!resourceFile(DEFAULT_STRINGS, false).exists()) throw PatchException("Messenger controls: Messenger has no $DEFAULT_STRINGS for the labels")
+        for ((path, strings) in MANIFEST_STRINGS) if (resourceFile(path, false).exists()) document(path).use { it.addStrings(strings) }
+        val icon = resourceFile(SETTINGS_ICON_PATH)
         if (icon.exists()) throw PatchException("HushMessenger: $SETTINGS_ICON_PATH is already in the APK. Start with the stock APK.")
         icon.parentFile.mkdirs()
         icon.writeText(SETTINGS_ICON_XML)
@@ -79,13 +86,12 @@ internal var communityInboxContract: CommunityInboxContract? = null
 /** Each control's hooks, filled as the control patches below are declared. HookInjectionReplayTest replays them. */
 internal val controlHooks = linkedMapOf<String, Set<String>>()
 
-internal val settingsExtension = bytecodePatch(description = "Load HushMessenger runtime controls") {
+internal val settingsExtension = patch(description = "Load HushMessenger runtime controls") {
     dependsOn(settingsResources)
     extendWith("extensions/messenger.mpe")
     execute {
         activeProfile = controlProfileFor(packageMetadata.versionCode)
-        val classes = mutableListOf<com.android.tools.smali.dexlib2.iface.ClassDef>()
-        patchStage("Read Messenger bytecode") { classDefForEach { classes.add(it) } }
+        val classes = patchStage("Read Messenger bytecode") { messengerClasses() }
         communityInboxContract = patchStage("Find community routes") { findCommunityInbox(classes) }
         discoveredControls = patchStage("Find runtime controls") { findControls(classes, communityInboxContract) }
         logoLongPressSites = findLogoLongPress(classes)
@@ -99,6 +105,7 @@ internal val settingsExtension = bytecodePatch(description = "Load HushMessenger
         mutableClassDefBy(HOST_SCREENS).methods.single { it.hookId() == ORIGINAL_BUILD }
             .writeOriginalBuild(originalBuild(packageMetadata.versionName, packageMetadata.versionCode))
         resolveLogoutRoute(classes, mutableClassDefBy(HOST_SCREENS).methods.singleOrNull { it.hookId() == LOGOUT_ROUTE })
+        resolveAiUserRoute(classes, mutableClassDefBy(HOST_SCREENS).methods.singleOrNull { it.hookId() == AI_USER_ROUTE })
     }
     finalize {
         discoveredControls = emptyMap()
@@ -114,11 +121,16 @@ internal val settingsExtension = bytecodePatch(description = "Load HushMessenger
         readReceiptThreadFields = emptyMap()
         markReadRecipe = null
         messageLogButtonRecipe = null
-        appThemePick = null
+        pinnedBarRecipe = null
         saveVoiceMenuRecipe = null
+        removeContactRecipe = null
+        unsendMoreRecipe = null
+        selectAllRecipe = null
         autoReplyPictureRecipe = null
+        scheduledSendRecipe = null
         galleryRoute = null
         galleryChatRoute = null
+        pasteRoute = null
         pinLimitGetters = emptySet()
         metaAiFlagGetters = emptySet()
         monospaceMakers = emptySet()
@@ -164,9 +176,13 @@ internal fun MutableMethod.validateHook(hook: String) {
         "emoji_typeface" -> validateEmojiTypeface()
         EMOJI_DRAWER -> validateEmojiDrawer()
         INBOX_SEARCH_BAR -> validateSearchBar()
+        LONGER_NOTES -> validateLongerNotes()
         EMOJI_SEARCH -> validateEmojiSearch()
         TAB_BADGES -> validateTabBadges()
         TAB_CONFIG -> validateTabConfig()
+        TAB_MENU_FLAG -> validateMenuTabFlag()
+        TAB_LABELS -> validateTabLabels()
+        TAB_ICONS -> validateTabIcons()
         FACEBOOK_BADGE -> validateFacebookBadge()
         FACEBOOK_PROFILE_HEADER -> validateProfileHeader()
         AI_MENTIONS -> validateAiMentions()
@@ -186,14 +202,21 @@ internal fun MutableMethod.validateHook(hook: String) {
         MESSAGE_ACTIONS_MORE -> validateMessageActionsMore()
         HIDE_READ_RECEIPTS -> validateChatSeen()
         REPLY_READ -> validateReplyRead()
+        DELIVERY_RECEIPT -> validateDeliveryReceipt()
+        REACTION_READ -> validateReactionRead()
         MARK_READ_BAR, HIDE_CALL_BAR -> validateMarkReadBar()
         CALL_BUTTON_BUILT -> validateCallButtonBuilt()
         HIDE_CALL_LISTS -> validateCallButtonLists()
         MARK_READ_CLICK -> validateMarkReadClick()
+        // Mark chats read on this phone and Mark as read stays on this phone share it; the second finds the first's hook already in.
+        LOCAL_READ -> if (!localReadHooked()) validateLocalRead()
+        UNREAD_BADGE -> if (!unreadBadgeHooked()) validateUnreadBadge()
         ANALYTICS_UPLOADS -> validateAnalyticsUpload()
         ATTRIBUTION_UPLOADS -> validateAttributionUpload()
         AD_EVENTS -> validateAdEvent()
+        DWELL_TRACKING -> validateDwellTracking()
         MQTT_TELEMETRY -> validateMqttTelemetry()
+        LINK_PLAYER -> validateLinkPlayer()
         PINNED_CHATS -> validatePinnedChatLimit()
         PIN_ROWS -> pinRowSummary() ?: throw PatchException("Messenger controls: the Pin row's check changed (${hookId()})")
         PIN_ASK -> if (!isPinAsk()) throw PatchException("Messenger controls: the pin call changed (${hookId()})")
@@ -207,10 +230,31 @@ internal fun MutableMethod.validateHook(hook: String) {
         NEARBY_SCANS -> validateNearbyScans()
         WIFI_IDENTITY -> validateWifiIdentity()
         PHONE_ID_SYNC -> validatePhoneIdSync()
+        PASSKEY_LOGIN -> validatePasskeyLogin()
+        RECOVERY_CODE_ROW -> validateRecoveryCodeRow()
+        SEARCH_SECTIONS -> validateSearchSections()
+        SEARCH_ITEMS -> validateSearchItems()
+        AI_CHAT_OPEN -> validateAiChatOpen()
+        STORY_CREATE_TILE -> validateStoryCreateTile()
+        OPEN_CHAT_SOUND -> validateOpenChatSound()
+        OWN_CHAT_SOUNDS -> validateOwnChatSounds()
         STORY_HOLD -> validateStoryHold()
         CHAT_PREVIEW -> validateChatPreview()
         CHAT_PREVIEW_SIZE -> validateChatPreviewSize()
+        CHAT_BAR_PLUS_MENU -> validateChatBarPlusMenu()
+        INBOX_TYPING -> validateInboxTyping()
+        MEDIA_CAPTION -> validateMediaCaption()
+        MEDIA_CAPTION_EDITOR -> validateMediaCaptionEditor()
+        MEDIA_CAPTION_CHAT -> validateMediaCaptionChat()
+        MEDIA_CAPTION_DIRECT -> validateMediaCaptionDirect()
+        MEDIA_CAPTION_RESULT -> validateMediaCaptionResult()
+        MEDIA_CAPTION_CHIP -> validateMediaCaptionChip()
+        MEDIA_CAPTION_CHIP_SEND -> validateMediaCaptionChipSend()
         CHAT_MENU_ITEMS -> validateChatMenuItems()
+        PROFILE_MENU_ITEMS -> validateProfileMenuItems()
+        REMOVE_CONTACT -> validateRemoveContact()
+        UNSEND_MORE -> validateUnsendMore()
+        PROFILE_MENU_CALL -> validateProfileMenuCall()
         LANDSCAPE_LOCK -> validatePortraitLock()
         LANDSCAPE_MEDIA -> validateMediaOrientation()
         BLOCKED_LIST_PICTURES -> validateBlockedListPictures()
@@ -220,14 +264,17 @@ internal fun MutableMethod.validateHook(hook: String) {
         FLOATING_TAB_BAR -> validateFloatingTabBar()
         TAB_BAR_OVERLAY -> validateTabBarOverlay()
         TAB_BAR_SCROLL_AWAY -> validateTabBarScrollAway()
+        TAB_SWIPE -> validateTabSwipe()
+        FLOATING_PILL -> validateFloatingPill()
         AVATAR_SHAPE -> validateAvatarShape()
         STORY_RING -> validateStoryRing()
         QUIET_CALL_RING -> validateQuietCallRing()
         QUIET_CALL_NOTIFICATION -> validateQuietCallNotification()
+        QUIET_MODE -> validateQuietModeNotify()
         CAR_MESSAGES -> validateCarMessages()
         CAR_EXTENSION_GATE -> validateCarExtensionGate()
         LOCAL_CHAT_SEARCH -> validateLocalChatSearch()
-        CHAT_JUMP -> validateChatJump()
+        CHAT_JUMP, SECURE_CHAT, INVISIBLE_BUTTONS, IOS_BARS, CHAT_BAR_PLUS, PINNED_BAR -> validateChatJump()
         CALL_RECORDING -> validateCallRecording()
         HOME_HEADER -> validateHomeHeader()
         TEXT_STYLE -> validateTextStyleField()
@@ -236,6 +283,9 @@ internal fun MutableMethod.validateHook(hook: String) {
         MESSAGE_LOG_CLICK -> validateMessageLogClick()
         UNSENT_RECALL -> validateUnsentRecall()
         UNSENT_CLEAR -> validateUnsentClear()
+        MESSAGE_LOG_MEDIA -> validateMessageLogMedia()
+        MESSAGE_LOG_LOOKUP -> validateMessageLogLookup()
+        MESSAGE_LOG_PREFETCH -> validateMessageLogPrefetch()
         QUIET_LOG_CHECK -> validateQuietLogCheck()
         QUIET_LOG_DROP -> validateQuietLogDrop()
         "original_photo" -> validateOriginalPhoto()
@@ -243,10 +293,13 @@ internal fun MutableMethod.validateHook(hook: String) {
         SYSTEM_CAMERA -> validateSystemCamera()
         EXTERNAL_GALLERY -> validateExternalGallery()
         INSTANT_GALLERY -> validateInstantGallery()
+        VIEW_ONCE_ANYWHERE -> validateViewOnceAnywhere()
+        APPEAR_OFFLINE, AVAILABILITY_SETTING -> validateAppearOffline()
         SPECIAL_CONTACTS -> validateSpecialContacts()
         MENU_BLUR -> validateMenuBlur()
         GALLERY_TEMP_FILE -> validateGalleryTempFile()
         GALLERY_TO_CHAT -> validateGalleryToChat()
+        PASTE_PHOTO -> validatePastePhoto()
         in CUSTOM_FONT_HOOKS -> validateCustomFont(hook)
         "avatar_tabs" -> validateKeyboardTabsInline()
         "typing_mailbox" -> validateOutgoingTyping()
@@ -254,9 +307,14 @@ internal fun MutableMethod.validateHook(hook: String) {
         "growth_notes" -> validateNotesTips()
         "bubbles" -> validateBubbleEligibility()
         "bubble_mode" -> validateNativeBubbleMode()
-        APP_ICONS -> validateAppIconGate()
-        APP_THEMES -> validateAppThemeGate()
-        APP_THEME_PICK -> validateAppThemePick()
+        BUBBLE_KEYBOARD -> validateBubbleKeyboard()
+        REFRESH_RATE -> validateRefreshRate()
+        STORY_ROW_SIZE -> validateStoryRowSize()
+        MARK_READ_LOCALLY -> validateMarkReadLocally()
+        CONFIRM_STRANGERS -> validateConfirmStrangers()
+        SELECT_ALL_STATE -> validateSelectAllState()
+        SELECT_ALL_BAR -> validateSelectAllBar()
+        SELECT_ALL_CLICK -> validateSelectAllClick()
         else -> validateSwitch()
     }
 }
@@ -286,25 +344,30 @@ internal fun injectControl(key: String, methods: Map<String, List<MutableMethod>
             "typing" -> method.injectSwitch("$SETTINGS->suppressTyping()Z", "0x0")
             "bubbles" -> method.injectSwitch("$SETTINGS->enableBubbles()Z", "0x1")
             "bubble_mode" -> method.injectNativeBubbleMode()
-            APP_ICONS -> method.injectAppIconGate()
-            APP_THEMES -> method.injectAppThemeGate()
-            APP_THEME_PICK -> method.injectAppThemePick()
-            "allow_screenshot" -> method.injectSwitch("$SETTINGS->allowScreenshot()Z", "0x0")
+            "allow_screenshot" -> if (method.isProtectedViewerWindow()) method.injectProtectedViewerWindow()
+                else method.injectSwitch("$SETTINGS->allowScreenshot()Z", "0x0")
             HIDE_READ_RECEIPTS -> method.injectChatSeen()
             REPLY_READ -> method.injectReplyRead()
+            DELIVERY_RECEIPT -> method.injectDeliveryReceipt()
+            REACTION_READ -> method.injectReactionRead()
             MARK_READ_BAR, HIDE_CALL_BAR -> method.injectMarkReadBar()
             CALL_BUTTON_BUILT -> method.injectCallButtonBuilt()
             HIDE_CALL_LISTS -> method.injectCallButtonLists()
             MARK_READ_CLICK -> method.injectMarkReadClick()
+            LOCAL_READ -> method.injectLocalRead()
             "keep_unsent" -> method.injectKeepUnsent()
             "unsent_indicator" -> method.injectUnsentIndicator()
             "delta_unsent" -> method.injectDeltaUnsent()
             "emoji_typeface" -> method.injectEmojiTypeface()
             EMOJI_DRAWER -> method.injectEmojiDrawer()
             INBOX_SEARCH_BAR -> method.injectSearchBar()
+            LONGER_NOTES -> method.injectLongerNotes()
             EMOJI_SEARCH -> method.injectEmojiSearch()
             TAB_BADGES -> method.injectTabBadges()
             TAB_CONFIG -> method.injectTabConfig()
+            TAB_MENU_FLAG -> method.injectMenuTabFlag()
+            TAB_LABELS -> method.injectTabLabels()
+            TAB_ICONS -> method.injectTabIcons()
             FACEBOOK_BADGE -> method.injectFacebookBadge()
             FACEBOOK_PROFILE_HEADER -> method.injectProfileHeader()
             AI_MENTIONS -> method.injectAiMentions()
@@ -324,7 +387,9 @@ internal fun injectControl(key: String, methods: Map<String, List<MutableMethod>
             ANALYTICS_UPLOADS -> method.injectAnalyticsUpload()
             ATTRIBUTION_UPLOADS -> method.injectAttributionUpload()
             AD_EVENTS -> method.injectAdEvent()
+            DWELL_TRACKING -> method.injectDwellTracking()
             MQTT_TELEMETRY -> method.injectMqttTelemetry()
+            LINK_PLAYER -> method.injectLinkPlayer()
             PINNED_CHATS -> method.injectPinnedChatLimit()
             PIN_ROWS -> method.injectPinRow()
             PIN_ASK -> method.injectPinStep(PINNING_CALL)
@@ -335,12 +400,34 @@ internal fun injectControl(key: String, methods: Map<String, List<MutableMethod>
             HIDDEN_CHAT_ROW -> method.injectHiddenChatRow()
             HIDDEN_CHAT_TAP -> method.injectHiddenChatTap()
             CHAT_MENU_ITEMS -> method.injectChatMenuItems()
+            PROFILE_MENU_ITEMS -> method.injectProfileMenuItems()
+            REMOVE_CONTACT -> method.injectRemoveContact()
+            UNSEND_MORE -> method.injectUnsendMore()
+            PROFILE_MENU_CALL -> method.injectProfileMenuCall()
             NEARBY_SCANS -> method.injectNearbyScans()
             WIFI_IDENTITY -> method.injectWifiIdentity()
             PHONE_ID_SYNC -> method.injectPhoneIdSync()
+            PASSKEY_LOGIN -> method.injectPasskeyLogin()
+            RECOVERY_CODE_ROW -> method.injectRecoveryCodeRow()
+            SEARCH_SECTIONS -> method.injectSearchSections()
+            SEARCH_ITEMS -> method.injectSearchItems()
+            AI_CHAT_OPEN -> method.injectAiChatOpen()
+            STORY_CREATE_TILE -> method.injectStoryCreateTile()
+            PINNED_BAR -> method.injectPinnedBar()
+            OPEN_CHAT_SOUND -> method.injectOpenChatSound()
+            OWN_CHAT_SOUNDS -> method.injectOwnChatSounds()
             STORY_HOLD -> method.injectStoryHold()
             CHAT_PREVIEW -> method.injectChatPreview()
             CHAT_PREVIEW_SIZE -> method.injectChatPreviewSize()
+            CHAT_BAR_PLUS_MENU -> method.injectChatBarPlusMenu()
+            INBOX_TYPING -> method.injectInboxTyping()
+            MEDIA_CAPTION -> method.injectMediaCaption()
+            MEDIA_CAPTION_EDITOR -> method.injectMediaCaptionEditor()
+            MEDIA_CAPTION_CHAT -> method.injectMediaCaptionChat()
+            MEDIA_CAPTION_DIRECT -> method.injectMediaCaptionDirect()
+            MEDIA_CAPTION_RESULT -> method.injectMediaCaptionResult()
+            MEDIA_CAPTION_CHIP -> method.injectMediaCaptionChip()
+            MEDIA_CAPTION_CHIP_SEND -> method.injectMediaCaptionChipSend()
             LANDSCAPE_LOCK -> method.injectPortraitLock()
             LANDSCAPE_MEDIA -> method.injectMediaOrientation()
             BLOCKED_LIST_PICTURES -> method.injectBlockedListPictures()
@@ -350,14 +437,23 @@ internal fun injectControl(key: String, methods: Map<String, List<MutableMethod>
             FLOATING_TAB_BAR -> method.injectFloatingTabBar()
             TAB_BAR_OVERLAY -> method.injectTabBarOverlay()
             TAB_BAR_SCROLL_AWAY -> method.injectTabBarScrollAway()
+            TAB_SWIPE -> method.injectTabSwipe()
+            FLOATING_PILL -> method.injectFloatingPill()
             AVATAR_SHAPE -> method.injectAvatarShape()
             STORY_RING -> method.injectStoryRing()
             QUIET_CALL_RING -> method.injectQuietCallRing()
             QUIET_CALL_NOTIFICATION -> method.injectQuietCallNotification()
+            QUIET_MODE -> method.injectQuietModeNotify()
             CAR_MESSAGES -> method.injectCarMessages()
             CAR_EXTENSION_GATE -> method.injectCarExtensionGate()
             LOCAL_CHAT_SEARCH -> method.injectLocalChatSearch()
             CHAT_JUMP -> method.injectChatJump()
+            SECURE_CHAT -> method.injectSecureChat()
+            INVISIBLE_BUTTONS -> method.injectInvisibleButtons()
+            IOS_BARS -> method.injectIosBars()
+            REFRESH_RATE -> method.injectRefreshRate()
+            STORY_ROW_SIZE -> method.injectStoryRowSize()
+            CHAT_BAR_PLUS -> method.injectChatBarPlus()
             CALL_RECORDING -> method.injectCallRecording()
             HOME_HEADER -> method.injectHomeHeader()
             TEXT_STYLE -> method.injectTextStyleField()
@@ -366,6 +462,9 @@ internal fun injectControl(key: String, methods: Map<String, List<MutableMethod>
             MESSAGE_LOG_CLICK -> method.injectMessageLogClick()
             UNSENT_RECALL -> method.injectUnsentRecall()
             UNSENT_CLEAR -> method.injectUnsentClear()
+            MESSAGE_LOG_MEDIA -> method.injectMessageLogMedia()
+            MESSAGE_LOG_LOOKUP -> method.injectMessageLogLookup()
+            MESSAGE_LOG_PREFETCH -> method.injectMessageLogPrefetch()
             QUIET_LOG_CHECK -> method.injectQuietLogCheck()
             QUIET_LOG_DROP -> method.injectQuietLogDrop()
             AUTO_REPLY -> method.injectAutoReply()
@@ -374,15 +473,24 @@ internal fun injectControl(key: String, methods: Map<String, List<MutableMethod>
             SYSTEM_CAMERA -> method.injectSystemCamera()
             EXTERNAL_GALLERY -> method.injectExternalGallery()
             INSTANT_GALLERY -> method.injectInstantGallery()
+            VIEW_ONCE_ANYWHERE -> method.injectViewOnceAnywhere()
+            APPEAR_OFFLINE, AVAILABILITY_SETTING -> method.injectAppearOffline()
             SPECIAL_CONTACTS -> method.injectSpecialContacts()
             MENU_BLUR -> method.injectMenuBlur()
             GALLERY_TEMP_FILE -> method.injectGalleryTempFile()
             GALLERY_TO_CHAT -> method.injectGalleryToChat()
+            PASTE_PHOTO -> method.injectPastePhoto()
             in CUSTOM_FONT_HOOKS -> method.injectCustomFont(hook)
             "avatar_tabs" -> method.injectKeyboardTabsInline()
             "typing_mailbox" -> method.injectOutgoingTyping()
             "anonymous_stories" -> method.injectStorySeen()
             "growth_notes" -> method.injectNotesTips()
+            MARK_READ_LOCALLY -> method.injectMarkReadLocally()
+            UNREAD_BADGE -> method.injectUnreadBadge()
+            CONFIRM_STRANGERS -> method.injectConfirmStrangers()
+            SELECT_ALL_STATE -> method.injectSelectAllState()
+            SELECT_ALL_BAR -> method.injectSelectAllBar()
+            SELECT_ALL_CLICK -> method.injectSelectAllClick()
             else -> if (hook in pluginGates) method.injectPluginGate(key) else method.injectFeatureSwitch(key)
         }
     }
@@ -390,12 +498,12 @@ internal fun injectControl(key: String, methods: Map<String, List<MutableMethod>
 
 /** [manifest] adds the components a control needs, and runs only once its hooks are in. */
 private fun controlPatch(key: String, title: String, summary: String, group: String, vararg hooks: String,
-    manifest: (Document.() -> Unit)? = null): BytecodePatch {
+    manifest: (Document.() -> Unit)? = null): Patch {
     var applied = false
     var nativeRoutesApplied = false
     val selected = hooks.toSet().ifEmpty { setOf(key) }
     controlHooks[key] = selected
-    val featureResources = resourcePatch(description = "Record HushMessenger capability: $key") {
+    val featureResources = patch(description = "Record HushMessenger capability: $key") {
         dependsOn(settingsResources)
         execute {
             applied = false
@@ -410,7 +518,7 @@ private fun controlPatch(key: String, title: String, summary: String, group: Str
             }
         }
     }
-    return bytecodePatch(
+    return patch(
         name = title,
         description = "$summary Starts off. Turn it on in HushMessenger settings > Controls.",
         default = true,
@@ -420,13 +528,6 @@ private fun controlPatch(key: String, title: String, summary: String, group: Str
         dependsOn(settingsExtension, featureResources)
         execute {
             validateControls(discoveredControls, selected)
-            val notificationImages = if (key == MESSAGE_LOG && packageMetadata.versionCode == "347415280") {
-                val renderer = mutableClassDefBy(IMAGE_RENDERER_280).methods.single { it.name == "A06" }
-                val updater = mutableClassDefBy(IMAGE_UPDATER_280).methods.single { it.name == "A00" }
-                val sites = renderer.messageLogImageSites280()
-                updater.validateMessageLogImageUpdater280()
-                Triple(renderer, updater, sites)
-            } else null
             // Proved on the stock classes, and the extension's half checked, before any target is edited.
             val inboxRoute = if (INBOX_REFRESH_HOOK in selected) {
                 resolveInboxRefresh(discoveredControls.getValue(INBOX_REFRESH_HOOK).single()) { classDefByOrNull(it) } to inboxRefreshStub()
@@ -439,6 +540,9 @@ private fun controlPatch(key: String, title: String, summary: String, group: Str
                 resolveHiddenChatRoute(discoveredControls.getValue(HIDDEN_CHAT_LIST).single(), discoveredControls.getValue(HIDDEN_CHAT_ROW).single(),
                     discoveredControls.getValue(HIDDEN_CHAT_TAP).single()) { classDefByOrNull(it) } to hiddenChatStub()
             } else null
+            val swipeRoute = if (TAB_SWIPE in selected) {
+                resolveTabSwipe(discoveredControls.getValue(TAB_SWIPE).single()) { classDefByOrNull(it) } to tabSwipeStub()
+            } else null
             val emojiFontHolder = if ("emoji_typeface" in selected) {
                 discoveredControls.getValue("emoji_typeface").single().emojiFontHolder { classDefByOrNull(it) }
             } else null
@@ -448,6 +552,16 @@ private fun controlPatch(key: String, title: String, summary: String, group: Str
                     mutableClassDefBy(original.definingClass).methods.single { it.hookId() == original.hookId() }
                 }
             }
+            // #275: built before the first edit, so a changed stub stops the patch with Messenger untouched. Without a
+            // recipe the stubs stay as shipped and settings show the switch as unavailable.
+            val scheduledHost = if (key == SCHEDULED_MESSAGES) mutableClassDefBy(SETTINGS) else null
+            val scheduledSends = scheduledHost?.let { host ->
+                fun stub(id: String) = host.methods.singleOrNull { it.hookId() == id }
+                    ?: throw PatchException("Messenger controls: the scheduled send's extension stub is missing")
+                val recipe = scheduledSendRecipe
+                if (recipe == null) emptyList() else listOf(stub(SCHEDULED_SEND_TEXT).let { it to scheduledSendBuilder(it, recipe) },
+                    stub(SCHEDULED_SENDS).let { it to scheduledSendsFlag(it) })
+            }.orEmpty()
             if (key == COMMUNITY_INBOX) {
                 val contract = communityInboxContract ?: throw PatchException("Messenger controls: the native community inbox route is missing")
                 val host = mutableClassDefBy(HOST_SCREENS)
@@ -466,8 +580,11 @@ private fun controlPatch(key: String, title: String, summary: String, group: Str
             } else if (key == "bubbles") {
                 val capability = mutableClassDefBy(HOST_SCREENS).methods.singleOrNull { it.hookId() == NATIVE_BUBBLE_ROUTES }
                     ?: throw PatchException("Messenger controls: the extension has no native bubble capability")
+                // Checked before the first edit. The keyboard fix (#249) only matters to Android bubbles, so it goes in with their routes.
+                val keyboard = methods.getValue(BUBBLE_KEYBOARD).single().also { it.validateBubbleKeyboard() }
                 injectNativeBubbles(methods.getValue("bubbles").single(), methods.getValue("bubble_mode").single(),
                     capability, nativeBubbleRoutesVerified)
+                if (nativeBubbleRoutesVerified) keyboard.injectBubbleKeyboard()
                 nativeRoutesApplied = nativeBubbleRoutesVerified
                 // Settings then treats the control as unavailable (Settings.available), and the patcher log says why.
                 if (!nativeBubbleRoutesVerified) java.util.logging.Logger.getLogger("").warning(
@@ -488,14 +605,16 @@ private fun controlPatch(key: String, title: String, summary: String, group: Str
                     host.methods.add(new)
                     host.directMethods.add(new)
                 }
-            } else if (key == MESSAGE_LOG) {
+            } else if (key == MESSAGE_LOG || key == HIDE_NEW_MESSAGE) {
                 val recipe = messageLogButtonRecipe ?: throw PatchException("Messenger controls: the Chats tab's button recipe is missing")
                 val host = mutableClassDefBy(MESSAGE_LOG_BUTTON_CLASS)
                 fun stub(id: String) = host.methods.singleOrNull { it.hookId() == id }
                     ?: throw PatchException("Messenger controls: the message log button's extension stub is missing")
-                // Built before the first edit, so a changed stub stops the patch with Messenger untouched.
-                val built = listOf(stub(MESSAGE_LOG_BUTTON_BUILD).let { it to messageLogButtonBuilder(it, recipe) },
-                    stub(MESSAGE_LOG_BUTTON_ID_OF).let { it to messageLogButtonIdReader(it, recipe) })
+                // Built before the first edit, so a changed stub stops the patch with Messenger untouched. Both controls read
+                // button ids, and whichever runs second finds that reader written already. Only the log makes a button.
+                val idReader = stub(MESSAGE_LOG_BUTTON_ID_OF)
+                val built = listOfNotNull(if (key == MESSAGE_LOG) stub(MESSAGE_LOG_BUTTON_BUILD).let { it to messageLogButtonBuilder(it, recipe) } else null,
+                    if (idReader.isMessageLogIdReader(recipe)) null else idReader to messageLogButtonIdReader(idReader, recipe))
                 injectControl(key, methods)
                 // MutableMethod.implementation has no setter. Keep both method indexes in sync when replacing it.
                 for ((old, new) in built) {
@@ -515,6 +634,82 @@ private fun controlPatch(key: String, title: String, summary: String, group: Str
                 }
                 injectControl(key, methods)
                 for ((old, new) in built) { host.methods.remove(old); host.directMethods.remove(old); host.methods.add(new); host.directMethods.add(new) }
+            } else if (key == PINNED_BAR) {
+                val recipe = pinnedBarRecipe ?: throw PatchException("Messenger controls: the pinned messages list's recipe is missing")
+                val host = mutableClassDefBy(PINNED_BAR_HOST)
+                // Built before the first edit, so a changed stub stops the patch with Messenger untouched.
+                val built = pinnedBarBuilders(recipe) { id -> host.methods.singleOrNull { it.hookId() == id } }
+                injectControl(key, methods)
+                for ((old, new) in built) { host.methods.remove(old); host.directMethods.remove(old); host.methods.add(new); host.directMethods.add(new) }
+            } else if (key == REMOVE_CONTACT) {
+                val recipe = removeContactRecipe ?: throw PatchException("Messenger controls: the Remove contact row's recipe is missing")
+                val host = mutableClassDefBy(REMOVE_CONTACT_HOST)
+                val stub = host.methods.singleOrNull { it.hookId() == REMOVE_CONTACT_START }
+                    ?: throw PatchException("Messenger controls: the Remove contact row's extension stub is missing")
+                // Built before the first edit, so a changed stub stops the patch with Messenger untouched.
+                val built = removeContactBuilder(stub, recipe)
+                injectControl(key, methods)
+                host.methods.remove(stub); host.directMethods.remove(stub); host.methods.add(built); host.directMethods.add(built)
+            } else if (key == UNSEND_MORE) {
+                val recipe = unsendMoreRecipe ?: throw PatchException("Messenger controls: the Unsend several messages recipe is missing")
+                val host = mutableClassDefBy(UNSEND_MORE_HOST)
+                // Built before the first edit, so a changed stub stops the patch with Messenger untouched.
+                val built = unsendMoreBuilders(recipe) { id -> host.methods.singleOrNull { it.hookId() == id } }
+                injectControl(key, methods)
+                for ((old, new) in built) { host.methods.remove(old); host.directMethods.remove(old); host.methods.add(new); host.directMethods.add(new) }
+            } else if (key == "keep_unsent" || key == HIDDEN_WORDS) {
+                // Built before the first edit, so a row class without the helper's getters stops the patch with Messenger
+                // untouched. Only encrypted chats' CQL rows take the helper, and both controls that read a row's text
+                // call the same one, so the control that got there first leaves nothing to add.
+                val rows = methods["unsent_indicator"].orEmpty().filter { it.validateUnsentIndicator() }.map { it.definingClass }.distinct()
+                val helpers = rows.map { mutableClassDefBy(it) to unsentRowHelper(it) }
+                    .filter { (row, _) -> row.methods.none { it.name == UNSENT_ROW_HELPER } }
+                for ((row, _) in helpers) row.checkUnsentRowHelper()
+                injectControl(key, methods)
+                for ((row, helper) in helpers) row.addUnsentRowHelper(helper)
+            } else if (key == MEDIA_CAPTION) {
+                // Built before the first edit, so a compose fragment that can't take the helper stops the patch with
+                // Messenger untouched.
+                val sends = methods.getValue(MEDIA_CAPTION)
+                val calls = sends.map { it.definingClass to it.validateMediaCaption().calls }.distinct()
+                if (calls.map { it.first }.distinct().size != calls.size)
+                    throw PatchException("Messenger controls: two different composer sends in one compose fragment")
+                val helpers = calls.map { (host, send) -> mutableClassDefBy(host) to mediaCaptionHelper(host, send) }
+                // #236: the editor's send, and the send of the editor's result, hand their fragment to a second helper,
+                // which checks the composer view the first one's reader of the typed text needs.
+                val helperHosts = (methods[MEDIA_CAPTION_EDITOR].orEmpty() + methods[MEDIA_CAPTION_RESULT].orEmpty()).map { it.definingClass }
+                val editorHelpers = helperHosts.distinct().map { host ->
+                    val send = calls.singleOrNull { it.first == host }?.second
+                        ?: throw PatchException("Messenger controls: the editor's send or result in $host has no composer send beside it")
+                    val view = mutableClassDefBy(host).methods.singleOrNull { it.hookId() == send.typedText }?.composerViewField()
+                        ?: throw PatchException("Messenger controls: the composer's reader of the typed text changed in $host")
+                    mutableClassDefBy(host) to mediaCaptionEditorHelper(host, view)
+                }
+                // A chat in a bubble gets the editor's own send instead, and the extension reaches the chat's compose
+                // fragment through the field that holds it, by the editor helper above, so each chat has to hold one.
+                val editorHosts = editorHelpers.map { it.first.type }.toSet()
+                for (chat in methods[MEDIA_CAPTION_CHAT].orEmpty().map { it.definingClass }.distinct())
+                    if (mutableClassDefBy(chat).instanceFields.none { it.type in editorHosts })
+                        throw PatchException("Messenger controls: the chat in $chat holds no compose fragment the editor's send was found in")
+                // The msys composer's attachment chip opens the editor from its preview plugin, and the editor's result
+                // goes out through the camera plugin's batch send. Each plugin class gets the helper that hands the
+                // extension the composer's bus and typed text, and each batch send's class the one that sends the words.
+                val chipHelpers = methods[MEDIA_CAPTION_CHIP].orEmpty().groupBy { it.definingClass }.map { (host, handlers) ->
+                    val handler = handlers.singleOrNull()
+                        ?: throw PatchException("Messenger controls: two openings of the editor from the attachment chip in $host")
+                    val text = mutableClassDefBy(host).chipTextField { classDefByOrNull(it) }
+                        ?: throw PatchException("Messenger controls: the attachment chip's plugin in $host holds no composer text")
+                    mutableClassDefBy(host) to mediaCaptionChipHelper(host, handler.parameterTypes.map { it.toString() }, text)
+                }
+                val chipSendHelpers = methods[MEDIA_CAPTION_CHIP_SEND].orEmpty().groupBy { it.definingClass }.map { (host, sends) ->
+                    val site = sends.singleOrNull()?.mediaCaptionChipSendSite()
+                        ?: throw PatchException("Messenger controls: the batch send of the editor's result changed in $host")
+                    mutableClassDefBy(host) to mediaCaptionChipSendHelper(host, site)
+                }
+                val added = helpers + editorHelpers + chipHelpers + chipSendHelpers
+                for ((host, helper) in added) host.checkMediaCaptionHelper(helper.name)
+                injectControl(key, methods)
+                for ((host, helper) in added) host.addMediaCaptionHelper(helper)
             } else if (key == INBOX_SEARCH_BAR) {
                 val host = mutableClassDefBy(SETTINGS)
                 val stub = host.methods.singleOrNull { it.hookId() == SEARCH_ICON_STUB }
@@ -555,6 +750,7 @@ private fun controlPatch(key: String, title: String, summary: String, group: Str
                 inboxRoute?.let { (route, stub) -> stub.writeInboxRefreshRoute(route) }
                 pinRoute?.let { (route, stub) -> stub.writePinnedChatRoute(route) }
                 hiddenRoute?.let { (route, stub) -> stub.writeHiddenChatRoute(route) }
+                swipeRoute?.let { (route, stub) -> stub.writeTabSwipeRoute(route) }
                 emojiFontHolder?.let { init ->
                     mutableClassDefBy(init.substringBefore("->")).methods.single { it.hookId() == init }.injectEmojiFontHolder()
                 }
@@ -564,10 +760,15 @@ private fun controlPatch(key: String, title: String, summary: String, group: Str
                 if (emojiFontHolder != null && likeSnippet == null) java.util.logging.Logger.getLogger("").warning(
                     "Use system emoji: this Messenger builds its chat list snippet differently, so a Like there can still show as a box until Messenger's emoji font loads")
             }
-            notificationImages?.let { (renderer, updater, sites) ->
-                renderer.injectMessageLogImages280(sites)
-                updater.injectMessageLogImageUpdater280()
+            // MutableMethod.implementation has no setter. Keep both method indexes in sync when replacing it.
+            for ((old, new) in scheduledSends) {
+                scheduledHost!!.methods.remove(old)
+                scheduledHost.directMethods.remove(old)
+                scheduledHost.methods.add(new)
+                scheduledHost.directMethods.add(new)
             }
+            if (scheduledHost != null && scheduledSends.isEmpty()) java.util.logging.Logger.getLogger("").warning(
+                "Scheduled messages: this Messenger's notification reply doesn't match the tested build, so the switch shows as unavailable in HushMessenger settings")
             recordControl(key)
             applied = true
         }
@@ -582,8 +783,8 @@ val hideFriendRequestsPatch = controlPatch("friend_requests", "Hide friend reque
 val hideJoinedCommunityChatsPatch = controlPatch("community_inbox", "Hide joined community chats",
     "Hides the community chats you joined from your main chat list. Search and community folders still show them. Messages and unread counts don't change.", "Inbox")
 @Suppress("unused")
-val hideGrowthPatch = controlPatch("growth", "Hide growth prompts", "Hides prompts to add more people, the tip sheets in notes (like Make my notes public), and the Share your own story card after someone else's stories.",
-    "Inbox", "growth", "growth_notes", "growth_story_card")
+val hideGrowthPatch = controlPatch("growth", "Hide growth prompts", "Hides prompts to add more people, the tip sheets in notes (like Make my notes public), the Share your own story card after someone else's stories, and the Turn on active status line at the top of a chat.",
+    "Inbox", "growth", "growth_active_status", "growth_notes", "growth_story_card")
 @Suppress("unused")
 val hideInboxPromotionsPatch = controlPatch("inbox_promotions", "Hide inbox promotions", "Hides promotion banners in your chat list.", "Inbox")
 @Suppress("unused")
@@ -591,12 +792,19 @@ val hideStoriesPatch = controlPatch("stories", "Hide stories and notes", "Hides 
     "stories", STORY_RING)
 @Suppress("unused")
 val hideInstantsButtonPatch = controlPatch("instants_button", "Hide the Instants button",
-    "Hides the + button that slides in at the right edge of your chat list and the one under your chat heads. Both open Instants.", "Inbox")
+    "Hides the + button that slides in at the right edge of your chat list and the one under your chat heads. Both open Instants.", "Tab bar")
 @Suppress("unused")
 val hideSubtabsPatch = controlPatch("subtabs", "Hide inbox tabs", "Hides the All, Unread and Groups tabs above your chats.", "Inbox")
 @Suppress("unused")
+val inboxTypingPatch = controlPatch("inbox_typing", "Typing in your chat list",
+    "Writes typing over a chat's last message in your list while the other person types, instead of only showing it once you're in the chat. Messenger carries this already and Meta's server keeps it off. Restart Messenger to see it start.",
+    "Inbox", INBOX_TYPING)
+@Suppress("unused")
 val keepSearchBarPatch = controlPatch("inbox_search_bar", "Keep the search bar",
     "Brings back the search bar at the top of your chat list when Messenger has swapped it for a search icon. Restart Messenger after changing it. If Messenger never gave you the icon, nothing changes.", "Inbox")
+@Suppress("unused")
+val longerNotesPatch = controlPatch("longer_notes", "Write longer notes",
+    "Type more than 60 characters in a note.", "Inbox", LONGER_NOTES)
 @Suppress("unused")
 val hideMarkReadPatch = controlPatch("mark_read_action", "Hide Mark as read", "Hides Mark as read in the menu you get when you press and hold a chat in your chat list, so you can't mark a chat read by accident. Mark as unread stays.", "Chat menu")
 @Suppress("unused")
@@ -606,39 +814,79 @@ val previewChatsPatch = controlPatch("chat_preview", "Preview chats on long pres
 val biggerChatPreviewPatch = controlPatch("chat_preview_size", "Bigger chat preview",
     "Gives the chat more room in the preview you get when you press and hold a chat, and lets you scroll back through it there. The menu under it keeps a set height and scrolls when it has more items.", "Chat menu")
 @Suppress("unused")
+val previewTapsPatch = controlPatch("chat_preview_taps", "Keep taps in the chat preview",
+    "A tap on the chat in the preview you get when you press and hold a chat no longer opens it. Your taps go to the chat itself, so its arrow down to the newest message works, and Open chat at the top of the menu under it opens the chat.",
+    "Chat menu", CHAT_PREVIEW_SIZE, HIDDEN_CHAT_LIST, HIDDEN_CHAT_ROW, HIDDEN_CHAT_TAP)
+@Suppress("unused")
 val pinMoreChatsPatch = controlPatch("pinned_chats", "Pin more chats", "Lets you pin chats past Messenger's limit and puts Pin back on chats that don't offer it. Pins past the limit stay on this phone, so they won't show on your other devices.", "Chat menu", PINNED_CHATS, PIN_ROWS, PIN_ASK, PIN_DROP, PIN_FULL, PIN_LIST)
 @Suppress("unused")
 val hideChosenChatsPatch = controlPatch("hidden_chats", "Hide chosen chats", "Adds Hide from chat list to the menu you get when you press and hold a chat. A hidden chat stays off your chat list when new messages come in, and search still finds it. Hiding stays on this phone, and you can unhide chats in HushMessenger settings. It doesn't stop notifications, so mute the chat in Messenger for that.", "Chat menu", HIDDEN_CHAT_LIST, HIDDEN_CHAT_ROW, HIDDEN_CHAT_TAP)
+@Suppress("unused")
+val scheduledMessagesPatch = controlPatch("scheduled_messages", "Scheduled messages", "Adds Schedule a message to the menu you get when you press and hold a chat. Write the message and pick a day and time, and HushMessenger sends it from this phone then, through Messenger's own notification reply, so encrypted chats work too. The phone has to be on, and you can see or cancel what's waiting in HushMessenger settings.", "Chat menu", HIDDEN_CHAT_LIST, HIDDEN_CHAT_ROW, HIDDEN_CHAT_TAP,
+    manifest = { addScheduledSends() })
 @Suppress("unused")
 val specialContactsPatch = controlPatch("special_contacts", "Special contacts", "Adds Track this person to the menu you get when you press and hold a chat with one person. HushMessenger then keeps a history of when they come online, go offline, type to you and change their name, from what Messenger already shows you. The history stays on this phone, and you can read it in HushMessenger settings.", "Chat menu", SPECIAL_CONTACTS, HIDDEN_CHAT_LIST, HIDDEN_CHAT_ROW, HIDDEN_CHAT_TAP)
 @Suppress("unused")
 val hideChatMenuItemsPatch = controlPatch("chat_menu_items", "Hide chat menu items",
     "Hides the items you pick from the menu you get when you press and hold a chat in your chat list. Press and hold any chat once, and that menu's items show up under this switch for you to pick.", "Chat menu")
 @Suppress("unused")
+val profileMenuItemsPatch = controlPatch("profile_menu_items", "Hide profile menu items",
+    "Hides the items you pick from the menu you get when you tap someone's picture beside their message in a chat. Tap one picture once, and that menu's items show up under this switch for you to pick.", "Chat menu", PROFILE_MENU_ITEMS)
+@Suppress("unused")
+val removeContactPatch = controlPatch("remove_contact", "Show Remove contact",
+    "Adds Remove contact back to the menu for people you aren't friends with. It takes them out of your Messenger contacts without blocking them.", "Chat menu", REMOVE_CONTACT)
+@Suppress("unused")
+val hideCustomizePatch = controlPatch("hide_customize", "Hide Customize",
+    "Takes the Customize button off the details page you get by tapping a chat's name, in group chats and in chats with one person.", "Chat menu")
+@Suppress("unused")
+val selectAllChatsPatch = controlPatch("select_all_chats", "Select all chats",
+    "Adds a Select all button next to Delete, Archive and Hide when you pick chats with Select chats. It picks every chat your list has loaded, and once they're all picked it reads Unselect all.", "Chat menu",
+    SELECT_ALL_STATE, SELECT_ALL_BAR, SELECT_ALL_CLICK)
+@Suppress("unused")
 val hideFacebookPatch = controlPatch("facebook", "Hide Facebook shortcuts", "Hides Facebook buttons, profile and sharing shortcuts, and the Also from Meta and Subscriptions sections in the Menu tab. Handy if you only use Messenger.", "Navigation", "facebook", FACEBOOK_PROFILE, FACEBOOK_PROFILE_HEADER)
 @Suppress("unused")
-val hideMetaAiPatch = controlPatch("meta_ai", "Hide Meta AI", "Hides the Meta AI floating button, toolbar button, tab and menu entries, AI in search and in @ suggestions, and the offer to summarize a chat's unread messages. Restart Messenger to see the tab go.", "Navigation", "ai_menu", "ai_fab", "ai_toolbar", "ai_tab", AI_MUSE_TAB, "ai_search", "ai_search_chip", AI_MENTIONS, AI_COMMANDS, AI_SEARCH_HINT, AI_SEARCH_SCREEN_HINT, AI_MENTION_ROWS, AI_SUMMARY, TAB_CONFIG)
+val hideMetaAiPatch = controlPatch("meta_ai", "Hide Meta AI", "Hides the Meta AI floating button, toolbar button, tab and menu entries, AI in search and in @ suggestions, and the offer to summarize a chat's unread messages. Restart Messenger to see the tab go.", "Navigation", "ai_menu", "ai_fab", "ai_toolbar", "ai_tab", AI_MUSE_TAB, "ai_search", "ai_search_chip", AI_MENTIONS, AI_COMMANDS, AI_SEARCH_HINT, AI_SEARCH_SCREEN_HINT, AI_MENTION_ROWS, AI_SUMMARY, TAB_CONFIG, SEARCH_SECTIONS, SEARCH_ITEMS)
 @Suppress("unused")
 val hideMomentsPatch = controlPatch("moments", "Hide Chat Moments", "Hides Chat Moments in the menu.", "Navigation")
 @Suppress("unused")
 val hideReelsBadgePatch = controlPatch("reels_badge", "Hide Reels badge", "Hides the Reels notification badge.", "Navigation")
 @Suppress("unused")
-val hidePeopleTabPatch = controlPatch("tab_people", "Hide People tab", "Hides the People tab in the bar at the bottom. Restart Messenger to see the tab go.", "Navigation", TAB_PEOPLE, TAB_CONFIG)
+val hidePeopleTabPatch = controlPatch("tab_people", "Hide People tab", "Hides the People tab in the bar at the bottom. Restart Messenger to see the tab go.", "Tab bar", TAB_PEOPLE, TAB_CONFIG)
 @Suppress("unused")
-val showPeopleTabPatch = controlPatch("tab_people_show", "Show People tab", "Puts the People tab back in the bar at the bottom, right after Chats, on accounts where Messenger took it away. Restart Messenger to see the tab.", "Navigation", TAB_CONFIG)
+val showPeopleTabPatch = controlPatch("tab_people_show", "Show People tab", "Puts the People tab back in the bar at the bottom, right after Chats, on accounts where Messenger took it away. Restart Messenger to see the tab.", "Tab bar", TAB_CONFIG)
 @Suppress("unused")
-val hideNotificationsTabPatch = controlPatch("tab_notifications", "Hide Notifications tab", "Hides the Notifications tab in the bar at the bottom. Restart Messenger to see the tab go.", "Navigation", TAB_NOTIFICATIONS, TAB_CONFIG)
+val showSettingsTabPatch = controlPatch("tab_settings_show", "Show settings tab", "Puts Messenger's own settings tab at the end of the bar at the bottom, with your picture on it, so your account settings are one tap away. Restart Messenger to see the tab.", "Tab bar", TAB_CONFIG)
 @Suppress("unused")
-val hideStoriesTabPatch = controlPatch("tab_stories", "Hide Stories tab", "Hides the Stories tab in the bar at the bottom. Restart Messenger to see the tab go.", "Navigation", TAB_CONFIG)
+val showInstantsTabPatch = controlPatch("tab_instants_show", "Show Instants tab", "Puts Instants in the middle of the bar at the bottom, where Messenger has it on some accounts. Turn on Hide the Instants button too to take the + out of Chats. Restart Messenger to see the tab.", "Tab bar", TAB_CONFIG)
+@Suppress("unused")
+val showMenuTabPatch = controlPatch("tab_menu_show", "Show Menu tab", "Puts Messenger's own Menu tab in the bar at the bottom on accounts that get the side menu instead. Restart Messenger to see the tab.", "Tab bar", TAB_MENU_FLAG, TAB_CONFIG)
+@Suppress("unused")
+val hideNotificationsTabPatch = controlPatch("tab_notifications", "Hide Notifications tab", "Hides the Notifications tab in the bar at the bottom. Restart Messenger to see the tab go.", "Tab bar", TAB_NOTIFICATIONS, TAB_CONFIG)
+@Suppress("unused")
+val hideStoriesTabPatch = controlPatch("tab_stories", "Hide Stories tab", "Hides the Stories tab in the bar at the bottom. Restart Messenger to see the tab go.", "Tab bar", TAB_CONFIG)
+@Suppress("unused")
+val hideTabLabelsPatch = controlPatch("hide_tab_labels", "Hide tab labels", "Takes the words off the tabs at the bottom and leaves the icons on their own. Screen readers still name every tab. Restart Messenger to see the change.",
+    "Tab bar", TAB_LABELS)
+@Suppress("unused")
+val tabIconsPatch = controlPatch("tab_icons", "Your own tab icons", "Swaps the icons in the bar at the bottom for plain outlined ones, and lets you put your own picture on any tab. Restart Messenger to see the change.",
+    "Tab bar", TAB_ICONS)
 @Suppress("unused")
 val hideTabBadgesPatch = controlPatch("tab_badges", "Hide tab badges", "Hides the red dots and counts on the tabs at the bottom and on the Facebook button at the top. Turn on Keep for any you still want. Restart Messenger to see the change.",
-    "Navigation", TAB_BADGES, FACEBOOK_BADGE)
+    "Tab bar", TAB_BADGES, FACEBOOK_BADGE)
 @Suppress("unused")
 val tabBarScrollAwayPatch = controlPatch("tab_bar_scroll_away", "Hide the tab bar while scrolling", "Slides the tab bar at the bottom out of the way as you scroll down your chats and brings it back when you scroll up. Restart Messenger to see the change.",
-    "Navigation", TAB_BAR_SCROLL_AWAY, TAB_BAR_OVERLAY)
+    "Tab bar", TAB_BAR_SCROLL_AWAY, TAB_BAR_OVERLAY)
 @Suppress("unused")
 val floatingTabBarPatch = controlPatch("floating_tab_bar", "Floating tab bar", "Switches the tab bar at the bottom to the floating style Messenger is trying out, which sits over your chats instead of below them. Messenger may keep its usual bar on some screens. Restart Messenger to see the change.",
-    "Navigation", FLOATING_TAB_BAR)
+    "Tab bar", FLOATING_TAB_BAR)
+@Suppress("unused")
+val tabSwipePatch = controlPatch("tab_swipe", "Swipe between tabs",
+    "Swipe sideways on your chats to move to the next tab in the bar at the bottom, instead of reaching down for its button. Hidden tabs are skipped, and a list that scrolls sideways keeps the swipe. Restart Messenger after you turn it on.",
+    "Tab bar", TAB_SWIPE)
+@Suppress("unused")
+val seeThroughTabBarPatch = controlPatch("see_through_tab_bar", "See-through tab bar",
+    "Lets your chats show through the floating tab bar at the bottom, as much as you pick in HushMessenger's settings. The tab you're on and the icons stay as they are. Needs Floating tab bar, or Messenger's own floating bar. Restart Messenger to see the change.",
+    "Tab bar", FLOATING_PILL)
 @Suppress("unused")
 val holdStoriesPatch = controlPatch("story_hold", "Hold stories at the end", "Keeps a story on screen when it ends instead of moving on to the next one, so you go on with a tap or a swipe. Photos and videos both wait, and the last story stays open until you close it.", "Navigation")
 @Suppress("unused")
@@ -667,9 +915,13 @@ val suppressTypingPatch = controlPatch("typing", "Hide typing indicator", "Stops
 @Suppress("unused")
 val externalBrowserPatch = controlPatch("external_browser", "Open web links externally", "Opens web links (http and https) in your default browser instead of inside Messenger. Other link types work as before.", "Links and bubbles", "browser")
 @Suppress("unused")
-val enableBubblesPatch = controlPatch("bubbles", "Allow chat bubbles", "Lets you pick Stock, Chat heads or Android bubbles for floating chats. Needs Android 11 or newer. Chat heads also needs Messenger's own Chat heads switch, and Android bubbles need Messenger's bubbles allowed in Android's notification settings.", "Links and bubbles", "bubbles", "bubble_mode")
+val linkPlayerPatch = controlPatch("link_player", "Play video links in the chat",
+    "Plays a shared YouTube, TikTok, Instagram or Facebook video in a window over the chat instead of sending you to the app or the browser. The video comes from the site's own player, so nothing is downloaded and the window keeps no cookies. Shortened links (youtu.be aside), Facebook stories and anything that isn't a video page open the way they always did.",
+    "Links and bubbles")
 @Suppress("unused")
-val useSystemEmojiPatch = controlPatch("use_system_emoji", "Use system emoji", "Shows emoji in your phone's own style instead of Messenger's.", "Conversations", "emoji_typeface")
+val enableBubblesPatch = controlPatch("bubbles", "Allow chat bubbles", "Lets you pick Stock, Chat heads or Android bubbles for floating chats. Needs Android 11 or newer. Chat heads also needs Messenger's own Chat heads switch, and Android bubbles need Messenger's bubbles allowed in Android's notification settings.", "Links and bubbles", "bubbles", "bubble_mode", "bubble_keyboard")
+@Suppress("unused")
+val useSystemEmojiPatch = controlPatch("use_system_emoji", "Use system emoji", "Shows emoji in your phone's own style instead of Messenger's.", "Theme", "emoji_typeface")
 @Suppress("unused")
 val originalPhotoPatch = controlPatch("original_photo", "Send photos at original quality", "With HD on, sends a JPEG photo at its full size instead of Messenger's smaller copy, so it stays sharp. Location is still removed. Photos over 20 MB are still made smaller.", "Photos and videos")
 @Suppress("unused")
@@ -685,6 +937,14 @@ val disappearingSwipePatch = controlPatch("disappearing_swipe", "Ignore the swip
 val messageActionsPatch = controlPatch("message_actions", "Customize message actions",
     "Lets you choose the order of the actions you get by holding a message, and hide the ones you don't use, separately for messages you sent and messages you got. The first ones show in the row under the message and the rest under More.", "Conversations",
     MESSAGE_ACTIONS, MESSAGE_ACTIONS_MORE)
+@Suppress("unused")
+val unsendMorePatch = controlPatch("unsend_more", "Unsend several messages",
+    "Adds a Pick more button to the Unsend dialog you get by holding a message you sent. It lists your messages the chat has loaded, with Select all, and unsends the ones you pick one after another, the same way Unsend does for one. Scroll up in the chat first to reach older ones.", "Chat menu",
+    UNSEND_MORE)
+@Suppress("unused")
+val mediaCaptionPatch = controlPatch("media_caption", "Put your words above the photo",
+    "Type something, attach a photo or video, and your words go out first, as their own message above it, instead of underneath. Mentions still work. With nothing typed, nothing changes.", "Photos and videos", MEDIA_CAPTION, MEDIA_CAPTION_EDITOR, MEDIA_CAPTION_CHAT, MEDIA_CAPTION_DIRECT, MEDIA_CAPTION_RESULT,
+    MEDIA_CAPTION_CHIP, MEDIA_CAPTION_CHIP_SEND)
 @Suppress("unused")
 val hideRecentMediaPatch = controlPatch("recent_media", "Hide the recent photo card",
     "Stops the card above the message box that offers to send the screenshot, photo or video you just took. You can still send it from the gallery.", "Photos and videos")
@@ -702,17 +962,21 @@ val hideShareStoryPatch = controlPatch("share_story", "Hide Your story when shar
 val keepMessageLogPatch = controlPatch("message_log", "Keep a message log",
     "Saves each message when its notification arrives, so you can still read it if it's unsent, and marks the ones that were. Works in end-to-end encrypted chats too. Stays on your phone. A clock next to the new message button in Chats can open the log too, and so can a row in the menu you get when you press and hold a chat, which opens just that chat's messages. Log chats that don't notify, under it, adds muted and restricted chats without notifying you.", "Privacy",
     MESSAGE_LOG, UNSENT_RECALL, UNSENT_CLEAR, MESSAGE_LOG_BUTTON, MESSAGE_LOG_CLICK, QUIET_LOG_CHECK, QUIET_LOG_DROP,
-    HIDDEN_CHAT_LIST, HIDDEN_CHAT_ROW, HIDDEN_CHAT_TAP)
+    MESSAGE_LOG_MEDIA, MESSAGE_LOG_LOOKUP, MESSAGE_LOG_PREFETCH, HIDDEN_CHAT_LIST, HIDDEN_CHAT_ROW, HIDDEN_CHAT_TAP)
 @Suppress("unused")
 val autoReplyPatch = controlPatch("auto_reply", "Auto reply",
-    "Answers messages with replies you write in HushMessenger settings, when they have words you pick or any message at all. Replies go out through Messenger's own notification reply, encrypted chats too, at most once every five minutes per chat.", "Conversations")
+    "Answers messages with replies you write in HushMessenger settings, when they have words you pick or any message at all. Replies go out through Messenger's own notification reply, encrypted chats too, once every five minutes per chat or as often as you pick, every message included.", "Conversations")
 @Suppress("unused")
 val quietIncomingCallsPatch = controlPatch("quiet_calls", "Quiet incoming calls",
     "Calls still come in, but Messenger doesn't ring, vibrate or pop the call up over your screen. The call waits in the notification shade with Answer and Decline. A call you miss still shows in the chat. Only chosen chats keeps this to the chats you pick, and every other call rings. If the Facebook app is on your phone, it can still ring for the same call.", "Calls",
     QUIET_CALL_RING, QUIET_CALL_NOTIFICATION)
 @Suppress("unused")
+val quietModePatch = controlPatch("quiet_mode", "Quiet mode",
+    "A break from Messenger. Pick 15 minutes, an hour, two hours, eight hours or until you end it yourself, and nothing from Messenger makes a sound or vibrates for that long. Messages and calls still arrive and wait in the notification shade, so nothing goes missing. Every night, under it, does the same between two times you pick. Anyone on your Special contacts list still comes through.", "Notifications",
+    QUIET_MODE, QUIET_CALL_RING, QUIET_CALL_NOTIFICATION)
+@Suppress("unused")
 val carMessagesPatch = controlPatch("car_messages", "Android Auto messages",
-    "Lets Android Auto read your Messenger messages out loud and send the replies you speak, through its own messaging screen. Android Auto only shows apps installed from the Play Store. Unknown sources in its developer settings opens that up on a desktop head unit, and a real car can still leave Messenger out. Playing a message aloud marks the chat read and shows Seen, even with Hide read receipts on.", "Conversations",
+    "Lets Android Auto read your Messenger messages out loud and send the replies you speak, through its own messaging screen. Android Auto only shows apps installed from the Play Store. Unknown sources in its developer settings opens that up on a desktop head unit, and a real car can still leave Messenger out. Playing a message aloud marks the chat read and shows Seen, even with Hide read receipts on.", "Notifications",
     CAR_MESSAGES, CAR_EXTENSION_GATE)
 @Suppress("unused")
 val localChatSearchPatch = controlPatch("local_chat_search", "Search saved messages",
@@ -720,12 +984,15 @@ val localChatSearchPatch = controlPatch("local_chat_search", "Search saved messa
     manifest = { addLocalSearch() })
 @Suppress("unused")
 val chatJumpPatch = controlPatch("chat_jump", "Jump to the first message or a date",
-    "Long press a chat's name at the top of the chat to jump to its first message or to a day you pick. Messenger loads a chat a page at a time, so it scrolls back with a count on screen until it gets there, and Cancel stops it. It can only go as far back as Messenger can load.", "Conversations",
+    "Long press a chat's name at the top of the chat to jump to its first message or to a day you pick. An arrow at the bottom left of a chat goes to its first message, and a long press on the arrow asks for a day. Tapping one of the dates between the messages opens the same day picker on that day. Messenger loads a chat a page at a time, so it scrolls back with a count on screen until it gets there, and Cancel stops it. It can only go as far back as Messenger can load.", "Conversations",
     CHAT_JUMP)
 @Suppress("unused")
 val allowLandscapePatch = controlPatch("landscape", "Allow landscape",
-    "Lets Messenger turn sideways with your phone, for a wider keyboard and bigger photos and videos. It follows your phone's auto-rotate setting. Calls, the camera, payments and a few other screens stay upright. Restart Messenger after you change it.", "Conversations",
+    "Lets Messenger turn sideways with your phone, for a wider keyboard and bigger photos and videos. It follows your phone's auto-rotate setting. Calls, the camera, payments and a few other screens stay upright. Restart Messenger after you change it.", "Theme",
     LANDSCAPE_LOCK, LANDSCAPE_MEDIA)
+@Suppress("unused")
+val chatBarPlusPatch = controlPatch("chat_bar_plus", "Chat bar buttons in the + menu",
+    "Move the camera, gallery and mic buttons into the + menu.", "Conversations", CHAT_BAR_PLUS, CHAT_BAR_PLUS_MENU)
 @Suppress("unused")
 val callRecordingPatch = controlPatch("call_recording", "Record calls",
     "Adds a Record button over Messenger during a call. The call goes into one sound file in Recordings/Messenger Calls on your phone (Music/Messenger Calls on Android 10 and 11). While it's on, calls use Android's regular audio path instead of Messenger's own, and Messenger needs a restart after you change it. Messenger doesn't tell the other people, and recording laws differ from place to place, so get everyone's OK first.", "Calls")
@@ -737,8 +1004,14 @@ val callCaptionsPatch = controlPatch("call_captions", "Live captions on calls",
 val hideCallButtonsPatch = controlPatch("hide_call_buttons", "Hide call buttons",
     "Takes the audio and video call buttons out of a chat's top bar, business chats and the New message screen, so you can't tap one by accident. Calls still ring, and you can still join one that's going.", "Calls", HIDE_CALL_BAR, HIDE_CALL_LISTS)
 @Suppress("unused")
+val hideAddFriendPatch = controlPatch("hide_add_friend", "Hide Add friend",
+    "Takes the Add friend button out of the top bar of a chat with someone you aren't friends with. You can still add them from the chat's details page.", "Conversations", HIDE_CALL_BAR)
+@Suppress("unused")
 val callConfirmPatch = controlPatch("call_confirm", "Ask before a call",
-    "Tapping an audio or video call button asks first, so a stray tap doesn't ring anyone. That covers a chat's top bar, business chats and the New message screen. Call starts it, Cancel doesn't. Calls coming in aren't affected.", "Calls", HIDE_CALL_BAR, CALL_BUTTON_BUILT)
+    "Tapping an audio or video call button asks first, so a stray tap doesn't ring anyone. That covers a chat's top bar, the menu on someone's picture, business chats and the New message screen. Call starts it, Cancel doesn't. Calls coming in aren't affected.", "Calls", HIDE_CALL_BAR, CALL_BUTTON_BUILT, PROFILE_MENU_CALL)
+@Suppress("unused")
+val hideCallGamesPatch = controlPatch("hide_call_games", "Hide games in calls",
+    "Takes the games out of video calls, so nobody starts one by accident. They leave the call's menu and the list of things you can share in a call. Your next call picks up the change.", "Calls")
 @Suppress("unused")
 val systemCameraPatch = controlPatch("system_camera", "Use the phone's camera app",
     "The camera button in a chat opens your phone's own camera app. The photo then opens in Messenger's editor, ready to send. Its Ask photo or video option records videos too.", "Photos and videos",
@@ -751,66 +1024,146 @@ val externalGalleryPatch = controlPatch("external_gallery", "Open your gallery a
 val galleryToChatPatch = controlPatch("gallery_to_chat", "Put gallery picks in the chat",
     "With Open your gallery app on, what you pick goes into the chat's message box the way Messenger's own gallery puts it there, instead of the editor or the Send to sheet. Nothing goes out until you tap Send.", "Photos and videos")
 @Suppress("unused")
+val pastePhotoPatch = controlPatch("paste_photo", "Paste a photo into the chat",
+    "A photo you paste into a chat goes into the chat's message box the way a pick from your gallery does, instead of going out on its own. Nothing is sent until you tap Send, so you can add a caption or change your mind. Pasted text and the keyboard's GIFs work as they did. Open the chat again after turning this on.", "Photos and videos")
+@Suppress("unused")
 val instantGalleryPatch = controlPatch("instant_gallery", "Send Instants from your gallery",
     "Tapping the shutter in Instants opens your phone's gallery app instead of taking a photo. The photo you pick goes out as the Instant, cut to the camera's shape. Back out of the gallery and nothing is sent.", "Photos and videos",
     manifest = { addInstantGallery() })
 @Suppress("unused")
+val viewOnceAnywherePatch = controlPatch("view_once_anywhere", "Offer View once in every chat",
+    "Messenger's gallery shows the View once toggle in some chats only, so a group never gets it. This offers it everywhere the gallery opens. Whether the other side's Messenger treats it as View once is still up to Meta.",
+    "Photos and videos")
+@Suppress("unused")
 val stopAnalyticsUploadsPatch = controlPatch("analytics_uploads", "Stop analytics uploads",
-    "Stops the background services Messenger uses to upload usage statistics. It still records them on your phone, and they can upload after you turn this off.", "Privacy")
+    "Stops the background services Messenger uses to upload usage statistics. It still records them on your phone, and they can upload after you turn this off.", "Tracking")
 @Suppress("unused")
 val stopAttributionUploadsPatch = controlPatch("attribution_uploads", "Stop ad attribution uploads",
-    "Stops the job that reads your phone's advertising ID and sends it to Meta with your ad tracking setting. The ID itself doesn't change.", "Privacy")
+    "Stops the job that reads your phone's advertising ID and sends it to Meta with your ad tracking setting. The ID itself doesn't change.", "Tracking")
 @Suppress("unused")
 val stopAdEventsPatch = controlPatch("ad_events", "Stop inbox and ad link logging",
-    "Stops two reports Messenger logs. One says which part of your chat list was on screen, which Messenger files under inbox ads. The other says which ad brought you in when a link from an ad opens a chat.", "Privacy")
+    "Stops two reports Messenger logs. One says which part of your chat list was on screen, which Messenger files under inbox ads. The other says which ad brought you in when a link from an ad opens a chat.", "Tracking")
+@Suppress("unused")
+val stopDwellTrackingPatch = controlPatch("dwell_tracking", "Stop attention time logging",
+    "Stops the report Messenger files when you leave a screen, which says how long you looked at each thing on it, in what order, and how often you came back.", "Tracking")
 @Suppress("unused")
 val stopMqttLoggingPatch = controlPatch("mqtt_telemetry", "Stop live connection logging",
-    "Drops the health reports and push logging Messenger sends over its live connection (MQTT). Messenger sends most of its traffic another way, so there's often little for it to drop. Messages, calls and active status keep working.", "Privacy")
+    "Drops the health reports and push logging Messenger sends over its live connection (MQTT). Messenger sends most of its traffic another way, so there's often little for it to drop. Messages, calls and active status keep working.", "Tracking")
 @Suppress("unused")
 val stopNearbyScansPatch = controlPatch("nearby_scans", "Stop nearby scans",
-    "Stops Messenger from reading the list of Wi-Fi networks around you, and hides the name and hardware address of the one you're connected to, the way Android does when Messenger can't see your location. Also stops the timer it can run while it's open to check your location and scan for Wi-Fi networks and Bluetooth devices.", "Privacy",
+    "Stops Messenger from reading the list of Wi-Fi networks around you, and hides the name and hardware address of the one you're connected to, the way Android does when Messenger can't see your location. Also stops the timer it can run while it's open to check your location and scan for Wi-Fi networks and Bluetooth devices.", "Tracking",
     NEARBY_SCANS, WIFI_IDENTITY)
 @Suppress("unused")
 val stopPhoneIdSyncPatch = controlPatch("phone_id_sync", "Stop app list and device ID sharing",
-    "Stops Messenger from going through the apps on your phone to find other Meta apps, and from asking them for the device ID Meta uses to link the apps on one phone. Messenger keeps the ID it already has.", "Privacy")
+    "Stops Messenger from going through the apps on your phone to find other Meta apps, and from asking them for the device ID Meta uses to link the apps on one phone. Messenger keeps the ID it already has.", "Tracking")
 @Suppress("unused")
 val allowScreenshotPatch = controlPatch("allow_screenshot", "Allow screenshots", "Lets you screenshot protected chat media, such as view-once photos and Quicksnap, and stops screenshot notices. It doesn't add replay or saving.", "Privacy", "allow_screenshot", "screenshot_viewers")
 @Suppress("unused")
-val hideReadReceiptsPatch = controlPatch("hide_read_receipts", "Hide read receipts", "Opening a chat no longer tells people you read their message, and the chat stays unread on this phone. Marking it read yourself or replying in it marks it read and shows Seen, like Messenger does. Group chats aren't tested. Messenger's own Read receipts setting under Privacy & safety marks chats read without showing Seen.", "Privacy", HIDE_READ_RECEIPTS, REPLY_READ)
+val secureChatPatch = controlPatch("secure_chat", "Block screenshots in chats",
+    "Stops a screenshot or a screen recording of a chat you have open, on this phone, and leaves the chat out of the app switcher's preview. Android refuses the screenshot itself, so it works in every chat and not only the disappearing ones. A chat that was already open needs opening again. The person you're chatting with still has their own phone to screenshot on.",
+    "Privacy", SECURE_CHAT)
 @Suppress("unused")
+val skipPasskeyLoginPatch = controlPatch("passkey_login", "Skip passkey sign-in",
+    "Signing in no longer offers a passkey from this phone, so Facebook falls back to approving the login from another device you're signed in on, the way it does for an account with no passkey. A patched Messenger can't pass Facebook's passkey check, and that's what leaves some logins going round the browser check again and again. While it's on, Messenger can't use a passkey for its encrypted backups either, so leave it off unless a login is stuck. Turn it on in HushMessenger settings > Controls. A long press on Messenger's home screen icon opens those settings when the login won't let you through.",
+    "Privacy")
+@Suppress("unused")
+val recoveryCodeRowPatch = controlPatch("recovery_code_row", "Show the 40-character code option",
+    "Bring back the 40-character recovery code row in Message storage.", "Privacy", RECOVERY_CODE_ROW)
+@Suppress("unused")
+val hideReadReceiptsPatch = controlPatch("hide_read_receipts", "Hide read receipts", "Opening a chat no longer tells people you read their message, and the chat stays unread on this phone. Marking it read yourself, replying in it or reacting to a message marks it read and shows Seen, like Messenger does. Group chats aren't tested. Hide Delivered, under it, also holds back the Delivered tick in ordinary chats. Messenger's own Read receipts setting under Privacy & safety marks chats read without showing Seen.", "Privacy", HIDE_READ_RECEIPTS, REPLY_READ, DELIVERY_RECEIPT, REACTION_READ)
+@Suppress("unused")
+val readChatsLocallyPatch = controlPatch("read_chats_locally", "Mark chats read on this phone", "Clears the unread look of a chat you've opened while Hide read receipts is on, so the chat list stops showing it bold with a count. Nothing goes to Messenger, so the other person still isn't told you read it. A new message in the chat brings the unread look back.", "Privacy", LOCAL_READ, UNREAD_BADGE)
+@Suppress("unused")
+val markReadLocallyPatch = controlPatch("mark_read_locally", "Mark as read stays on this phone",
+    "Messenger's Mark as read on a chat in your list tells the other person you read their message. With this on it clears the unread look on this phone only and nothing goes to Messenger. A new message in the chat brings the unread look back.", "Privacy", MARK_READ_LOCALLY, LOCAL_READ, UNREAD_BADGE)
+
 val markReadButtonPatch = controlPatch("mark_read_button", "Mark as read button", "Puts Messenger's Mark as read icon in a chat's top bar while Hide read receipts is on. Opening the chat still sends nothing, and a tap on the icon sends Seen and marks the chat read. When the bar is full it takes the place of the chat details button (tapping the chat's name opens the same page), or of another button that isn't for calls when a chat doesn't have one, so the call buttons stay put.", "Privacy", MARK_READ_BAR, MARK_READ_CLICK)
 @Suppress("unused")
-val keepUnsentPatch = controlPatch("keep_unsent", "Keep unsent messages", "Keeps messages on screen after someone unsends them, in chats where it works. In end-to-end encrypted chats the message stays in its notification instead, since the chat itself can't keep it. Group chats aren't tested.", "Privacy", "keep_unsent", "unsent_indicator", "delta_unsent", UNSENT_RECALL, UNSENT_CLEAR)
+val keepUnsentPatch = controlPatch("keep_unsent", "Keep unsent messages", "Keeps messages on screen after someone unsends them, marked [unsent]. In end-to-end encrypted chats it keeps the words Messenger already showed you, in the chat or a notification, until Messenger restarts. Group chats aren't tested.", "Privacy", "keep_unsent", "unsent_indicator", "delta_unsent", UNSENT_RECALL, UNSENT_CLEAR)
+/**
+ * Hide messages with your words shares three hooks with other controls instead of adding its own: the row text getter
+ * Keep unsent messages reads, and the new-message notification pair the message log and Log chats that don't notify
+ * read. Each hook's block runs both controls' gates, so either one works alone and neither changes with the other on.
+ */
+internal const val HIDDEN_WORDS = "hidden_words"
+@Suppress("unused")
+val hiddenWordsPatch = controlPatch("hidden_words", "Hide messages with your words", "Hides messages that have words you choose, which you type below separated by commas. A message that arrives with one of them shows as [hidden] in the chat instead of its words, and no notification goes up for it. Nothing is sent back and nothing is deleted, so the message is still there for whoever sent it, and the messages you send go out as they always did. The chat list's last line still shows Messenger's own preview of the message.", "Privacy", "unsent_indicator", MESSAGE_LOG, QUIET_LOG_DROP)
+@Suppress("unused")
+val appearOfflinePatch = controlPatch("appear_offline", "Appear offline", "Stops Messenger from telling people you're active, while you keep seeing who else is. Messenger's own Active status setting stays on, so the green dots in your chat list and the People tab work as they always did, and only what Messenger reports about you changes. It takes effect the next time Messenger goes to the background or comes back, so restarting it makes the change land right away.", "Privacy", APPEAR_OFFLINE, AVAILABILITY_SETTING)
 @Suppress("unused")
 val blockedListPicturesPatch = controlPatch("blocked_list_pictures", "Hide pictures on the Blocked list",
     "Hides people's profile pictures on the list of people you've blocked, under Privacy and safety. Their names and Unblock stay.", "Privacy")
 @Suppress("unused")
 val restrictedNotifyPatch = controlPatch("restricted_notify", "Notify for restricted chats",
-    "Chats with people you've restricted notify you like your other chats. A chat you've muted stays quiet. Restricted people still can't see when you're active or when you've read their messages.", "Privacy")
+    "Chats with people you've restricted notify you like your other chats. A chat you've muted stays quiet. Restricted people still can't see when you're active or when you've read their messages.", "Notifications")
 @Suppress("unused")
-val unlockAppIconsPatch = controlPatch("app_icons", "Unlock app icons", "Lets you pick any icon in Messenger's App icon setting without a subscription. Messenger still decides whether that setting shows for your account.", "Theme")
+val openChatSoundPatch = controlPatch("open_chat_sound", "Sound in the open chat",
+    "Plays Messenger's in-app message sound when a message comes into the chat you have open. Messenger already does that for likes and stickers. A silent phone or Messenger's own In-app sounds switch still keeps it quiet.", "Notifications", OPEN_CHAT_SOUND)
 @Suppress("unused")
-val unlockAppThemesPatch = controlPatch("app_themes", "Unlock app themes", "Lets you pick any theme in Messenger's Theme setting without a subscription, so light mode can get a color too. Messenger still decides which themes it offers your account.", "Theme",
-    APP_THEMES, APP_THEME_PICK)
+val ownChatSoundsPatch = controlPatch("own_chat_sounds", "Your own chat sounds",
+    "Plays sound files you pick instead of Messenger's send, sent and in-app message sounds, and you can change them any time without patching again. Messenger still decides when each one plays.", "Notifications", OWN_CHAT_SOUNDS)
 @Suppress("unused")
 val avatarShapePatch = controlPatch("avatar_shape", "Square profile pictures",
     "Shows profile pictures as squares instead of circles, or as rounded squares with Round the corners on. Restart Messenger after changing it.", "Theme",
     AVATAR_SHAPE, STORY_RING)
 @Suppress("unused")
+val thinStoryRingsPatch = controlPatch("thin_story_rings", "Thin story rings",
+    "Draws the colored ring around a profile picture with a story thinner, at a width you pick in HushMessenger settings, so it takes less room.", "Theme", STORY_RING)
+@Suppress("unused")
+val hideSearchSuggestedPatch = controlPatch("search_suggested", "Hide Suggested in search",
+    "Hides the suggested people at the top of search before you type anything. People still come up when you search for them.", "Inbox", SEARCH_SECTIONS)
+@Suppress("unused")
+val hideSearchReelsPatch = controlPatch("search_reels", "Hide recent reels in search",
+    "Hides the reels you watched lately from search before you type anything.", "Inbox", SEARCH_SECTIONS)
+@Suppress("unused")
+val hideSearchStrangersPatch = controlPatch("search_strangers", "Hide people you don't know in search",
+    "Hides the people you aren't friends with when you type in search, so you don't message a stranger by mistake. Your friends and groups still come up.", "Inbox", SEARCH_SECTIONS, SEARCH_ITEMS)
+@Suppress("unused")
+val confirmStrangersPatch = controlPatch("confirm_strangers", "Ask before messaging people you don't know",
+    "Holds the first Send in a chat with someone you aren't friends with and asks you to tap Send again. A second tap within 5 seconds sends it as a message request. Groups, pages and chats where they've written to you send right away.", "Inbox", CONFIRM_STRANGERS)
+@Suppress("unused")
+val blockAiChatsPatch = controlPatch("ai_chat_block", "Block Meta AI chats",
+    "Stops chats with Meta AI and other AI bots from opening, from search, a link or your chat list. A group with an AI in it still opens.", "Navigation", AI_CHAT_OPEN)
+@Suppress("unused")
+val hideStoryCreateTilePatch = controlPatch("story_create_tile", "Hide Create story",
+    "Takes the Create story tile off the start of the row of stories and notes above your chats. Your own story and note sit on that tile, so they go with it.", "Inbox", STORY_CREATE_TILE)
+@Suppress("unused")
+val showPinnedBarPatch = controlPatch("pinned_bar", "Show pinned messages",
+    "Shows a bar under the chat's name with its newest pinned message, in end-to-end encrypted chats. Tap it to jump to the message.", "Conversations", PINNED_BAR)
+@Suppress("unused")
 val homeHeaderPatch = controlPatch("home_header", "Your own home header",
-    "Puts words or a picture of your own at the top of the chat list in place of Messenger's wordmark. Type the words or pick the picture in HushMessenger settings. With neither, the wordmark stays.",
+    "Puts words or a picture of your own at the top of the chat list in place of Messenger's wordmark. Type the words or pick the picture in HushMessenger settings. With neither, the wordmark stays. It can also center the header and color the wordmark or the words.",
     "Theme", HOME_HEADER)
+@Suppress("unused")
+val hideNewMessagePatch = controlPatch("hide_new_message", "Hide the new message button",
+    "Takes the new message button off the top of your chat list. You can still start a chat by searching for someone.",
+    "Theme", MESSAGE_LOG_BUTTON)
 @Suppress("unused")
 val customFontPatch = controlPatch("custom_font", "Use your own font",
     "Shows Messenger's text in your phone's font instead of Meta's, or in a .ttf or .otf file you pick in HushMessenger settings. Emoji don't change. Restart Messenger after changing it.",
     "Theme", "font_layout", "font_repository", "font_roboto", "font_by_name", "font_input")
 @Suppress("unused")
 val menuBlurPatch = controlPatch("menu_blur", "Blur behind menus",
-    "Blurs the screen behind the menu you get when you press and hold a chat, and behind Messenger's other pop-up menus and sheets, like on an iPhone. Needs Android 12 or newer.",
+    "Blurs the screen behind the menu you get when you press and hold a chat or a message, and behind Messenger's other pop-up menus and sheets, like on an iPhone. Needs Android 12 or newer.",
     "Theme", MENU_BLUR)
+@Suppress("unused")
+val invisibleButtonsPatch = controlPatch("invisible_buttons", "Invisible buttons",
+    "Makes buttons you pick invisible or partly see-through while they keep their place, their size and what they do, so a tap still lands. Works on the chat list, inside chats and in menus, HushMessenger's own buttons included. Good for a button you keep hitting by mistake or one you'd rather not look at. Pick them in HushMessenger settings, where every button Messenger has shown you is listed by the name a screen reader says for it.",
+    "Theme", INVISIBLE_BUTTONS)
+@Suppress("unused")
+val iosBarsPatch = controlPatch("ios_bars", "Translucent chat bars",
+    "The chat's top bar and message box go see-through, with the messages scrolling under them and showing through blurred, the way the bars on an iPhone do it. Needs Android 12 or newer.",
+    "Theme", IOS_BARS)
+@Suppress("unused")
+val refreshRatePatch = controlPatch("refresh_rate", "Screen refresh rate",
+    "Pick the refresh rate Messenger asks your screen for.", "Theme", REFRESH_RATE)
+@Suppress("unused")
+val storyRowSizePatch = controlPatch("story_row_size", "Smaller stories row",
+    "Draws the row of stories and notes above your chats smaller, by the size you pick in HushMessenger's settings, so more of it fits across the screen.",
+    "Theme", STORY_ROW_SIZE)
 private var anonymousStoriesApplied = false
 
-private val anonymousStoriesResources = resourcePatch(description = "Record HushMessenger capability: anonymous_stories") {
+private val anonymousStoriesResources = patch(description = "Record HushMessenger capability: anonymous_stories") {
     dependsOn(settingsResources)
     execute {
         anonymousStoriesApplied = false
@@ -822,7 +1175,7 @@ private val anonymousStoriesResources = resourcePatch(description = "Record Hush
 }
 
 @Suppress("unused")
-val anonymousStoriesPatch = bytecodePatch(
+val anonymousStoriesPatch = patch(
     name = "View stories anonymously",
     description = "Opens other people's stories without adding you to their viewer list. Messenger still marks them as seen on your side. Starts off. Turn it on in HushMessenger settings > Controls.",
     default = true,
@@ -857,7 +1210,7 @@ val anonymousStoriesPatch = bytecodePatch(
 
 private var saveStoriesApplied = false
 
-private val saveStoriesResources = resourcePatch(description = "Record HushMessenger capability: save_stories") {
+private val saveStoriesResources = patch(description = "Record HushMessenger capability: save_stories") {
     dependsOn(settingsResources)
     execute {
         saveStoriesApplied = false
@@ -869,7 +1222,7 @@ private val saveStoriesResources = resourcePatch(description = "Record HushMesse
 }
 
 @Suppress("unused")
-val saveStoriesPatch = bytecodePatch(
+val saveStoriesPatch = patch(
     name = "Save any story",
     description = "Adds Save to the More options menu on other people's stories, so you can keep their photo or video on your phone. Starts off. Turn it on in HushMessenger settings > Controls.",
     default = true,
@@ -901,7 +1254,7 @@ val saveStoriesPatch = bytecodePatch(
 private val CHAT_ANIMATION_HOOKS = setOf("chat_animation", "chat_fragment", "chat_inbox", "chat_legacy")
 private var chatAnimationApplied = false
 
-private val chatAnimationResources = resourcePatch(description = "Record HushMessenger capability: chat_animation") {
+private val chatAnimationResources = patch(description = "Record HushMessenger capability: chat_animation") {
     dependsOn(settingsResources)
     execute {
         chatAnimationApplied = false
@@ -911,7 +1264,7 @@ private val chatAnimationResources = resourcePatch(description = "Record HushMes
         if (!chatAnimationApplied) return@finalize
         // Search and notifications open a chat as an activity of its own, and Android animates those from resources.
         for ((path, xml) in CHAT_ANIMATION_FILES) {
-            val file = get(path)
+            val file = resourceFile(path)
             if (file.exists()) throw PatchException("HushMessenger: $path is already in the APK. Start with the stock APK.")
             file.parentFile.mkdirs()
             file.writeText(xml)
@@ -921,7 +1274,7 @@ private val chatAnimationResources = resourcePatch(description = "Record HushMes
 }
 
 @Suppress("unused")
-val chatAnimationPatch = bytecodePatch(
+val chatAnimationPatch = patch(
     name = "Slide chats in and out",
     description = "Slides a chat in from the side when you open it and back out when you go back. Chat heads and bubbles keep their own animations. Starts off. Turn it on in HushMessenger settings > Controls.",
     default = true,
@@ -955,7 +1308,7 @@ val chatAnimationPatch = bytecodePatch(
 
 private var textStyleApplied = false
 
-private val textStyleResources = resourcePatch(description = "Record HushMessenger capability: $TEXT_STYLE") {
+private val textStyleResources = patch(description = "Record HushMessenger capability: $TEXT_STYLE") {
     dependsOn(settingsResources)
     execute {
         textStyleApplied = false
@@ -970,7 +1323,7 @@ private val textStyleResources = resourcePatch(description = "Record HushMesseng
 }
 
 @Suppress("unused")
-val textStylePatch = bytecodePatch(
+val textStylePatch = patch(
     name = "Bold and italic text",
     description = "Adds Bold and Italic to the menu that shows when you select words you typed. They're special Unicode letters, so they show on any phone, but screen readers may read them oddly. Starts off. Turn it on in HushMessenger settings > Controls.",
     default = true,
@@ -998,7 +1351,7 @@ private var logoLongPressApplied = false
 internal const val LOGO_LONG_PRESS = "logo_long_press"
 
 // Lets the settings screen mention the Menu tab row and the logo only on builds that have them.
-private val menuRowResources = resourcePatch(description = "Record HushMessenger capability: menu_row") {
+private val menuRowResources = patch(description = "Record HushMessenger capability: menu_row") {
     dependsOn(settingsResources)
     execute {
         menuRowApplied = false
@@ -1017,7 +1370,7 @@ private val menuRowResources = resourcePatch(description = "Record HushMessenger
 }
 
 @Suppress("unused")
-val menuSettingsPatch = bytecodePatch(
+val menuSettingsPatch = patch(
     name = "Open settings from menu",
     description = "Adds a HushMessenger entry to Messenger's Menu tab and side menu, and makes a long press on the Messenger logo at the top of Chats or on the Menu tab's title open these settings too. Works as soon as you patch it in. The settings App tab can turn off each way in, as long as one stays on.",
     default = true,
