@@ -54,6 +54,47 @@ final class MessageLogSearch {
         }
     }
 
+    /**
+     * How far apart photos may come and still read as sent together. An encrypted chat delivers each once it's uploaded,
+     * and on a phone two sent together came well over five seconds apart, so a minute.
+     */
+    static final long TOGETHER_MS = 60_000;
+
+    /**
+     * [entries] as the log's cards show them, in the same order: photos one person sent together go on one card, the
+     * way Messenger shows them as one block. An encrypted chat sends each photo as a message of its own, so each has its
+     * own entry. Next to each other in the list, from the same sender in the same chat, unsent alike and within
+     * {@link #TOGETHER_MS} of the one before, they share a card. Any other entry has a card of its own.
+     */
+    static List<List<MessageLog.Entry>> together(List<MessageLog.Entry> entries) {
+        List<List<MessageLog.Entry>> cards = new ArrayList<>();
+        List<MessageLog.Entry> card = null;
+        for (MessageLog.Entry entry : entries) {
+            MessageLog.Entry last = card == null ? null : card.get(card.size() - 1);
+            if (last != null && photos(last) && photos(entry) && entry.thread.equals(last.thread) && entry.sender.equals(last.sender)
+                    && entry.unsent == last.unsent && Math.abs(entry.time - last.time) <= TOGETHER_MS && pictures(card) < MessageLog.MAX_PICTURES) {
+                card.add(entry);
+                continue;
+            }
+            card = new ArrayList<>();
+            card.add(entry);
+            cards.add(card);
+        }
+        return cards;
+    }
+
+    /** Whether [entry] is a message of photos with at least one kept. */
+    private static boolean photos(MessageLog.Entry entry) {
+        return entry.attachment && entry.mediaType.isEmpty() && !entry.media.isEmpty() && !entry.thread.isEmpty();
+    }
+
+    /** How many pictures [card]'s entries keep together. */
+    private static int pictures(List<MessageLog.Entry> card) {
+        int count = 0;
+        for (MessageLog.Entry entry : card) count += entry.mediaNames().size();
+        return count;
+    }
+
     /** The chats in [newestFirst], the most recent first. */
     static List<Chat> chats(List<MessageLog.Entry> newestFirst) {
         return chats(newestFirst, Collections.emptyMap());

@@ -15,12 +15,15 @@ import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 
 internal const val INSTANT_GALLERY = "instant_gallery"
+/** The Instants shutter's controller: its photo trigger and its press start and end, which time a held press. */
+internal const val INSTANT_HOLD = "instant_hold"
 internal const val INSTANT_PICK_ACTIVITY = "app.hushmessenger.extension.InstantPickActivity"
 
 /** What the capture callback logs when copying the photo runs out of memory. Nothing else in Messenger logs it. */
@@ -29,7 +32,17 @@ internal const val INSTANT_PHOTO_COPY = "photo_copy"
 /** The recipe the capture callback builds for the Instant it sends. */
 internal const val INSTANT_CAPTURE_RECIPE = "Lcom/facebook/messaging/quicksnap/creation/engine/model/MsgrQuicksnapCaptureRecipe;"
 
+/** The Instants composer, whose state the shutter's photo trigger reads before it takes the photo. */
+internal const val INSTANT_COMPOSER = "Lcom/facebook/messaging/quicksnap/creation/composer/MsgrQuicksnapComposerFragment;"
+
 private const val INSTANT_BITMAP = "Landroid/graphics/Bitmap;"
+private const val INSTANT_GESTURES = "Landroid/view/GestureDetector\$OnGestureListener;"
+private const val INSTANT_MOTION = "Landroid/view/MotionEvent;"
+private const val INSTANT_SHUTTER_CALL = "Lapp/hushmessenger/extension/InstantGallery;->shutter()Z"
+private const val INSTANT_PRESS_DOWN_CALL = "Lapp/hushmessenger/extension/InstantGallery;->pressDown(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;)V"
+private const val INSTANT_PRESS_UP_CALL = "Lapp/hushmessenger/extension/InstantGallery;->pressUp(Ljava/lang/Object;)V"
+private const val INSTANT_COLLECTION_ADD = "Ljava/util/AbstractCollection;->add(Ljava/lang/Object;)Z"
+private const val INSTANT_COLLECTION_REMOVE = "Ljava/util/AbstractCollection;->remove(Ljava/lang/Object;)Z"
 private const val INSTANT_EXCEPTION = "Ljava/lang/Exception;"
 private const val INSTANT_CAPTURE_CALL = "Lapp/hushmessenger/extension/InstantGallery;->capture(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;)I"
 private const val INSTANT_FRAME_CALL = "Lapp/hushmessenger/extension/InstantGallery;->frame(Landroid/graphics/Bitmap;)Landroid/graphics/Bitmap;"
@@ -152,6 +165,124 @@ internal fun MutableMethod.injectInstantGallery() {
         if-eqz v0, :stock_capture
         return-void
     """.trimIndent(), ExternalLabel("stock_capture", getInstruction(0)))
+}
+
+/** A gesture listener's tap handler: onSingleTapUp(MotionEvent)Z on a class that is an OnGestureListener itself. */
+internal fun Method.isInstantTap(cls: ClassDef): Boolean =
+    name == "onSingleTapUp" && returnType == "Z" && parameterTypes.map { "$it" } == listOf(INSTANT_MOTION) &&
+        !AccessFlags.STATIC.isSet(accessFlags) && INSTANT_GESTURES in cls.interfaces
+
+/** A no-argument void instance method that reads or writes a field of the Instants composer: where a photo trigger is. */
+internal fun Method.isInstantTrigger(): Boolean {
+    if (AccessFlags.STATIC.isSet(accessFlags) || returnType != "V" || parameterTypes.isNotEmpty()) return false
+    val code = implementation?.instructions ?: return false
+    return code.any { ((it as? ReferenceInstruction)?.reference as? FieldReference)?.definingClass == INSTANT_COMPOSER }
+}
+
+internal val instantTaps = methodCheck { cls, method -> method.isInstantTap(cls) }
+internal val instantTriggers = methodCheck { _, method -> method.isInstantTrigger() }
+
+/** The photo trigger the shutter's tap calls, as hookId writes it, once [findInstantHold] found the one tap that does. */
+internal var instantShutterCall: String? = null
+
+/** What each of the shutter controller's hooks is. */
+internal enum class InstantHoldRole { TRIGGER, PRESS_START, PRESS_END }
+
+/**
+ * A press start or end on the shutter's controller: an instance void method handed one object, the press's source
+ * (a touch or the volume key), that it adds to the controller's set of presses or removes from it, once.
+ */
+internal fun Method.instantPressRole(): InstantHoldRole? {
+    if (AccessFlags.STATIC.isSet(accessFlags) || returnType != "V" || parameterTypes.size != 1 ||
+        !"${parameterTypes.single()}".startsWith("L")) return null
+    val code = implementation?.instructions?.toList() ?: return null
+    val source = parameterRegister(1)
+    var adds = 0
+    var removes = 0
+    for (call in code) {
+        if (call.opcode != Opcode.INVOKE_VIRTUAL || call.instantArguments().getOrNull(1) != source) continue
+        when ("${(call as ReferenceInstruction).reference}") {
+            INSTANT_COLLECTION_ADD -> adds++
+            INSTANT_COLLECTION_REMOVE -> removes++
+        }
+    }
+    return when {
+        adds == 1 && removes == 0 -> InstantHoldRole.PRESS_START
+        removes == 1 && adds == 0 -> InstantHoldRole.PRESS_END
+        else -> null
+    }
+}
+
+/**
+ * The Instants shutter's controller. Instants has more than one shutter (the audience dial's, and the one in the middle
+ * of the screen), and each hands its presses to one controller: a press start when a finger goes down, a press end when
+ * it comes up, and the photo trigger, a no-argument method that checks the Instants composer, for a tap. The trigger is
+ * the one such method a gesture listener's tap handler calls, exactly once across the app; its class's one press start
+ * and one press end come with it.
+ */
+internal fun findInstantHold(classes: Iterable<ClassDef>): List<Method> {
+    instantShutterCall = null
+    val triggers = instantTriggers.sites(classes).associate { (cls, method) -> method.hookId() to (cls to method) }
+    val sites = instantTaps.methods(classes).flatMap { tap ->
+        tap.implementation?.instructions?.toList().orEmpty().mapNotNull { call ->
+            val target = (call as? ReferenceInstruction)?.reference as? MethodReference
+            if (call.opcode == Opcode.INVOKE_VIRTUAL && target != null && "$target" in triggers) "$target" else null
+        }
+    }
+    val (owner, trigger) = triggers[sites.singleOrNull() ?: return emptyList()]!!
+    val starts = owner.methods.filter { it.instantPressRole() == InstantHoldRole.PRESS_START }
+    val ends = owner.methods.filter { it.instantPressRole() == InstantHoldRole.PRESS_END }
+    if (starts.size != 1 || ends.size != 1) return emptyList()
+    instantShutterCall = trigger.hookId()
+    return listOf(trigger, starts.single(), ends.single())
+}
+
+/**
+ * Which of the controller's hooks this is, when it's still the shape [injectInstantHold] needs: on the trigger's class,
+ * nothing branching to its first instruction, and the locals its entry takes (one for the trigger's skip check, three
+ * for the press start's call).
+ */
+internal fun MutableMethod.validateInstantHold(): InstantHoldRole {
+    val trigger = instantShutterCall ?: instantChanged("no photo trigger in a tap handler")
+    if (definingClass != trigger.substringBefore("->")) instantChanged("${hookId()} isn't on the shutter's controller")
+    val role = when {
+        hookId() == trigger -> InstantHoldRole.TRIGGER.takeIf {
+            !AccessFlags.STATIC.isSet(accessFlags) && returnType == "V" && parameterTypes.isEmpty()
+        }
+        else -> instantPressRole()
+    } ?: instantChanged("${hookId()} isn't the shutter's trigger or a press of it")
+    if (0 in jumpTargets()) instantChanged("a branch to the start of ${hookId()}")
+    val needed = when (role) {
+        InstantHoldRole.TRIGGER -> 1
+        InstantHoldRole.PRESS_START -> 3
+        InstantHoldRole.PRESS_END -> 0
+    }
+    // An instance method's p0 is the register after its locals, so its number is how many locals there are.
+    if (parameterRegister(0) < needed) instantChanged("too few registers in ${hookId()}")
+    return role
+}
+
+/**
+ * A press start tells the extension which press went down, and the trigger's name, so a press still down a long press
+ * later can take its photo then. A press end tells it the press came up. The trigger asks first whether to skip: the
+ * photo Messenger takes as a held press ends, since that press already took its photo.
+ */
+internal fun MutableMethod.injectInstantHold() {
+    when (validateInstantHold()) {
+        InstantHoldRole.TRIGGER -> addInstructionsWithLabels(0, """
+            invoke-static {}, $INSTANT_SHUTTER_CALL
+            move-result v0
+            if-eqz v0, :stock_trigger
+            return-void
+        """.trimIndent(), ExternalLabel("stock_trigger", getInstruction(0)))
+        InstantHoldRole.PRESS_START -> addInstructions(0, """
+            move-object/from16 v0, p0
+            move-object/from16 v1, p1
+            const-string v2, "${instantShutterCall!!.substringAfter("->").substringBefore("(")}"
+            invoke-static {v0, v1, v2}, $INSTANT_PRESS_DOWN_CALL
+        """.trimIndent())
+        InstantHoldRole.PRESS_END -> addInstructions(0, "invoke-static/range {p1 .. p1}, $INSTANT_PRESS_UP_CALL")
+    }
 }
 
 /**

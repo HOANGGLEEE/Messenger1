@@ -13,6 +13,7 @@ import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.packageMetadata
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceFile
+import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import com.android.tools.smali.dexlib2.iface.Method
 import org.w3c.dom.Document
@@ -131,6 +132,7 @@ internal val settingsExtension = patch(description = "Load HushMessenger runtime
         galleryRoute = null
         galleryChatRoute = null
         pasteRoute = null
+        sendAudioRoute = null
         pinLimitGetters = emptySet()
         metaAiFlagGetters = emptySet()
         monospaceMakers = emptySet()
@@ -293,6 +295,7 @@ internal fun MutableMethod.validateHook(hook: String) {
         SYSTEM_CAMERA -> validateSystemCamera()
         EXTERNAL_GALLERY -> validateExternalGallery()
         INSTANT_GALLERY -> validateInstantGallery()
+        INSTANT_HOLD -> validateInstantHold()
         VIEW_ONCE_ANYWHERE -> validateViewOnceAnywhere()
         APPEAR_OFFLINE, AVAILABILITY_SETTING -> validateAppearOffline()
         SPECIAL_CONTACTS -> validateSpecialContacts()
@@ -300,6 +303,7 @@ internal fun MutableMethod.validateHook(hook: String) {
         GALLERY_TEMP_FILE -> validateGalleryTempFile()
         GALLERY_TO_CHAT -> validateGalleryToChat()
         PASTE_PHOTO -> validatePastePhoto()
+        SEND_AUDIO -> validateSendAudio()
         in CUSTOM_FONT_HOOKS -> validateCustomFont(hook)
         "avatar_tabs" -> validateKeyboardTabsInline()
         "typing_mailbox" -> validateOutgoingTyping()
@@ -473,6 +477,7 @@ internal fun injectControl(key: String, methods: Map<String, List<MutableMethod>
             SYSTEM_CAMERA -> method.injectSystemCamera()
             EXTERNAL_GALLERY -> method.injectExternalGallery()
             INSTANT_GALLERY -> method.injectInstantGallery()
+            INSTANT_HOLD -> method.injectInstantHold()
             VIEW_ONCE_ANYWHERE -> method.injectViewOnceAnywhere()
             APPEAR_OFFLINE, AVAILABILITY_SETTING -> method.injectAppearOffline()
             SPECIAL_CONTACTS -> method.injectSpecialContacts()
@@ -480,6 +485,7 @@ internal fun injectControl(key: String, methods: Map<String, List<MutableMethod>
             GALLERY_TEMP_FILE -> method.injectGalleryTempFile()
             GALLERY_TO_CHAT -> method.injectGalleryToChat()
             PASTE_PHOTO -> method.injectPastePhoto()
+            SEND_AUDIO -> method.injectSendAudio()
             in CUSTOM_FONT_HOOKS -> method.injectCustomFont(hook)
             "avatar_tabs" -> method.injectKeyboardTabsInline()
             "typing_mailbox" -> method.injectOutgoingTyping()
@@ -495,6 +501,29 @@ internal fun injectControl(key: String, methods: Map<String, List<MutableMethod>
         }
     }
 }
+
+/**
+ * Whether a control's patch leaves this build as it is. A control recorded while this build's APK wasn't at hand has no
+ * hooks in its profile yet, and with no capability recorded settings show its switch as unavailable.
+ */
+private fun unrecordedHere(title: String, selected: Set<String>): Boolean {
+    val unrecorded = selected.filter { it !in activeProfile.hooks }
+    if (unrecorded.isEmpty()) return false
+    java.util.logging.Logger.getLogger("").warning(
+        "Messenger controls: $title isn't recorded for this build yet (${unrecorded.joinToString()}), so it changes nothing")
+    return true
+}
+
+/**
+ * On a build whose rows say whether they're Messenger's "deleted a message" placeholder, an encrypted chat's row of a
+ * kept message reads as one, and its unsent flag stays as Messenger set it. Each row class's placeholder getter and the
+ * flag it answers for, found before the first edit. Kept out of [controlPatch]'s execute, which HotSpot compiles only
+ * while it stays under 8000 bytes.
+ */
+private fun keptUnsentPlaceholders(key: String, methods: Map<String, List<MutableMethod>>, classBy: (String) -> MutableClass) =
+    if (key != "keep_unsent" || messagePlaceholderGetterName.isEmpty()) emptyList()
+    else methods["delta_unsent"].orEmpty().filter { it.isCqlRowFlag() }.distinctBy { it.definingClass }
+        .map { flag -> classBy(flag.definingClass).keptUnsentPlaceholderGetter(flag) to flag.name }
 
 /** [manifest] adds the components a control needs, and runs only once its hooks are in. */
 private fun controlPatch(key: String, title: String, summary: String, group: String, vararg hooks: String,
@@ -527,6 +556,7 @@ private fun controlPatch(key: String, title: String, summary: String, group: Str
         compatibleWith(MessengerTarget.COMPATIBILITY)
         dependsOn(settingsExtension, featureResources)
         execute {
+            if (unrecordedHere(title, selected)) return@execute
             validateControls(discoveredControls, selected)
             // Proved on the stock classes, and the extension's half checked, before any target is edited.
             val inboxRoute = if (INBOX_REFRESH_HOOK in selected) {
@@ -665,8 +695,10 @@ private fun controlPatch(key: String, title: String, summary: String, group: Str
                 val helpers = rows.map { mutableClassDefBy(it) to unsentRowHelper(it) }
                     .filter { (row, _) -> row.methods.none { it.name == UNSENT_ROW_HELPER } }
                 for ((row, _) in helpers) row.checkUnsentRowHelper()
+                val placeholders = keptUnsentPlaceholders(key, methods) { mutableClassDefBy(it) }
                 injectControl(key, methods)
                 for ((row, helper) in helpers) row.addUnsentRowHelper(helper)
+                for ((getter, flag) in placeholders) getter.injectKeptUnsentPlaceholder(flag)
             } else if (key == MEDIA_CAPTION) {
                 // Built before the first edit, so a compose fragment that can't take the helper stops the patch with
                 // Messenger untouched.
@@ -1027,9 +1059,12 @@ val galleryToChatPatch = controlPatch("gallery_to_chat", "Put gallery picks in t
 val pastePhotoPatch = controlPatch("paste_photo", "Paste a photo into the chat",
     "A photo you paste into a chat goes into the chat's message box the way a pick from your gallery does, instead of going out on its own. Nothing is sent until you tap Send, so you can add a caption or change your mind. Pasted text and the keyboard's GIFs work as they did. Open the chat again after turning this on.", "Photos and videos")
 @Suppress("unused")
+val sendAudioPatch = controlPatch("send_audio", "Send audio files as voice messages",
+    "An audio file you send with File in a chat's + menu goes out as a voice message the other person plays in the chat.", "Photos and videos", SEND_AUDIO)
+@Suppress("unused")
 val instantGalleryPatch = controlPatch("instant_gallery", "Send Instants from your gallery",
-    "Tapping the shutter in Instants opens your phone's gallery app instead of taking a photo. The photo you pick goes out as the Instant, cut to the camera's shape. Back out of the gallery and nothing is sent.", "Photos and videos",
-    manifest = { addInstantGallery() })
+    "Holding the shutter in Instants for about half a second opens your phone's gallery app instead of taking a photo. A tap still takes one. The photo you pick goes out as the Instant, cut to the camera's shape. Back out of the gallery and nothing is sent.", "Photos and videos",
+    INSTANT_GALLERY, INSTANT_HOLD, manifest = { addInstantGallery() })
 @Suppress("unused")
 val viewOnceAnywherePatch = controlPatch("view_once_anywhere", "Offer View once in every chat",
     "Messenger's gallery shows the View once toggle in some chats only, so a group never gets it. This offers it everywhere the gallery opens. Whether the other side's Messenger treats it as View once is still up to Meta.",

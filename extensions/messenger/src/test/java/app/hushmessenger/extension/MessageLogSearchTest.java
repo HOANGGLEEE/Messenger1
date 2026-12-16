@@ -105,4 +105,54 @@ public class MessageLogSearchTest {
         assertEquals("", index.chatName("GROUP:7"));
         assertTrue(index.find("climbing", null, false).isEmpty());
     }
+
+    private static MessageLog.Entry photo(long time, String thread, String sender, String media, boolean unsent) {
+        return new MessageLog.Entry(time, thread, "Sent a photo.", sender, "", "mid." + time, unsent, true, media, "");
+    }
+
+    @Test public void photosOnePersonSentTogetherShareACardInTheListsOrder() {
+        String a = "a".repeat(64), b = "b".repeat(64), c = "c".repeat(64), d = "d".repeat(64);
+        MessageLog.Entry second = photo(10_400, "t1", "Ana", b, false);
+        MessageLog.Entry first = photo(10_000, "t1", "Ana", a, false);
+        // Too long after the one before it.
+        MessageLog.Entry earlier = photo(10_000 - MessageLogSearch.TOGETHER_MS - 1, "t1", "Ana", c, false);
+        MessageLog.Entry words = new MessageLog.Entry(5_000, "t1", "hi", "Ana", "", "mid.w", false);
+        assertEquals(List.of(List.of(second, first), List.of(earlier), List.of(words)),
+            MessageLogSearch.together(List.of(second, first, earlier, words)));
+        // Uploaded one after the other, the second can come many seconds after the first.
+        MessageLog.Entry uploadedLater = photo(10_000 + 15_000, "t1", "Ana", b, false);
+        assertEquals(List.of(List.of(uploadedLater, first)), MessageLogSearch.together(List.of(uploadedLater, first)));
+        // Another sender, another chat, an unsent one, a photo that wasn't kept or a video each stand alone.
+        MessageLog.Entry other = photo(10_200, "t1", "Ben", c, false);
+        MessageLog.Entry elsewhere = photo(10_200, "t2", "Ana", c, false);
+        MessageLog.Entry unsent = photo(10_200, "t1", "Ana", c, true);
+        MessageLog.Entry notKept = photo(10_200, "t1", "Ana", "", false);
+        MessageLog.Entry video = new MessageLog.Entry(10_200, "t1", "", "Ana", "", "mid.v", false, true, d, MessageLogAttachment.VIDEO);
+        for (MessageLog.Entry apart : List.of(other, elsewhere, unsent, notKept, video)) {
+            assertEquals(List.of(List.of(second), List.of(apart), List.of(first)), MessageLogSearch.together(List.of(second, apart, first)));
+        }
+    }
+
+    @Test public void anAlbumKeepsEachPictureInTheOrderItCameAndNoneTwice() {
+        String a = "a".repeat(64), b = "b".repeat(64);
+        MessageLog.Entry album = photo(1_000, "t1", "Ana", "", false).withAnotherPicture(a).withAnotherPicture(b);
+        assertEquals(List.of(a, b), album.mediaNames());
+        assertSame(album, album.withAnotherPicture(a));
+        // A clip or video is the one thing its entry holds.
+        MessageLog.Entry video = new MessageLog.Entry(1_000, "t1", "", "Ana", "", "mid.v", false, true, a, MessageLogAttachment.VIDEO);
+        assertSame(video, video.withAnotherPicture(b));
+        MessageLog.Entry full = photo(1_000, "t1", "Ana", "", false);
+        for (int i = 0; i < MessageLog.MAX_PICTURES + 2; i++) full = full.withAnotherPicture(String.format("%064x", i));
+        assertEquals(MessageLog.MAX_PICTURES, full.mediaNames().size());
+        assertTrue(full.media.length() <= MessageLog.MAX_MEDIA_CHARS);
+    }
+
+    @Test public void anAlbumsLaterPhotosAreKeptUnderNamesOfTheirOwn() {
+        String first = MessageLogAttachment.name("t1", "mid.1", MessageLogAttachment.PHOTO, 0);
+        assertEquals(MessageLogAttachment.name("t1", "mid.1", MessageLogAttachment.PHOTO), first);
+        String second = MessageLogAttachment.name("t1", "mid.1", MessageLogAttachment.PHOTO, 1);
+        assertNotEquals(first, second);
+        assertNotEquals(second, MessageLogAttachment.name("t1", "mid.1", MessageLogAttachment.PHOTO, 2));
+        assertNotNull(MessageLogMedia.file(org.robolectric.RuntimeEnvironment.getApplication(), second));
+    }
 }

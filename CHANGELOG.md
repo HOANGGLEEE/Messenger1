@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### New
+
+- `Send audio files as voice messages` is a new switch under Photos and videos, and it starts off. With it on, File, in the menu a chat's + button opens, lets you pick audio as well as documents, and an MP3 or another audio file you pick there goes out as a voice message, which the other person plays right in the chat instead of downloading a file. It works in end-to-end encrypted chats too. The arm64 builds have it so far, and the armv7 builds leave it out.
+
+### Changed and fixed
+
+- `Send Instants from your gallery` now opens your gallery app when you hold the Instants shutter for about half a second, on the audience dial's shutter and the one in the middle of the screen alike. A tap takes a photo again, as it does with the switch off. The arm64 builds have the new hold so far. The armv7 builds leave the switch out until it's recorded there. Refs #161.
+
 ### Checks
 
 - For developers, the release script now waits up to 8 minutes for GitHub to serve the new source index. Right after the push, GitHub's raw copy can stay on the old one for about 5 minutes.

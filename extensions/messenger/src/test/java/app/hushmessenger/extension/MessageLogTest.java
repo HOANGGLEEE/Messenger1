@@ -585,6 +585,27 @@ public class MessageLogTest {
         assertEquals("the size cap cut ordinary messages short of the count", MessageLog.MAX_ENTRIES, onDisk.size());
     }
 
+    @Test public void anAlbumsPicturesAreWrittenAndReadBackTogether() throws Exception {
+        long now = System.currentTimeMillis();
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < MessageLog.MAX_PICTURES; i++) names.add(String.format("%064x", i));
+        MessageLog.write(Settings.appContext, List.of(new MessageLog.Entry(now, "t", "Sent 10 photos.", "Ana", "", "mid.1", false, true,
+            String.join(MessageLog.MEDIA_SEPARATOR, names), "")));
+        List<MessageLog.Entry> onDisk = MessageLog.read(logFile());
+        assertEquals(names, onDisk.get(0).mediaNames());
+    }
+
+    @Test public void anAlbumsLaterPhotoGoesBesideTheFirstOnItsEntry() throws Exception {
+        String first = MessageLogAttachment.name("t", "mid.1", MessageLogAttachment.PHOTO, 0);
+        String second = MessageLogAttachment.name("t", "mid.1", MessageLogAttachment.PHOTO, 1);
+        MessageLog.write(Settings.appContext, List.of(new MessageLog.Entry(System.currentTimeMillis(), "t", "", "Ana", "", "mid.1", false, true, "", "")));
+        assertTrue(MessageLog.attachNow("t", "mid.1", first, MessageLogAttachment.PHOTO));
+        assertTrue(MessageLog.attachAnotherPicture("t", "mid.1", second));
+        // The second notification for the message hands the same photo over again.
+        assertFalse(MessageLog.attachAnotherPicture("t", "mid.1", second));
+        assertEquals(List.of(first, second), MessageLog.read(logFile()).get(0).mediaNames());
+    }
+
     @Test public void dropsEntriesOlderThanThirtyDays() throws Exception {
         long now = System.currentTimeMillis();
         List<MessageLog.Entry> seeded = new ArrayList<>();

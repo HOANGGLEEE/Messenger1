@@ -2504,6 +2504,82 @@ final class Media {
         return true;
     }
 
+    /** The Instants composer, whose state the shutter's photo trigger reads before it takes the photo. */
+    static final String INSTANT_COMPOSER = "Lcom/facebook/messaging/quicksnap/creation/composer/MsgrQuicksnapComposerFragment;";
+
+    /**
+     * The Instants shutter's controller: the photo trigger a gesture listener's onSingleTapUp(MotionEvent)Z calls, with
+     * invoke-virtual, as a no-argument void instance method touching a field of the Instants composer, when that call is
+     * the only one in any tap handler, and its class's one press start and one press end. Each needs nothing branching to
+     * its first instruction and the locals its entry takes: one for the trigger, three for the press start. Mirrors
+     * findInstantHold and validateInstantHold in InstantGallery.kt.
+     */
+    static List<Method> instantHold(List<ClassDef> classes) {
+        var triggers = new HashMap<String, Map.Entry<ClassDef, Method>>();
+        for (var cls : classes) for (var m : cls.getMethods()) if (isInstantTrigger(m)) triggers.put(hookId(m), Map.entry(cls, m));
+        String site = null;
+        int sites = 0;
+        for (var cls : classes) {
+            if (!cls.getInterfaces().contains("Landroid/view/GestureDetector$OnGestureListener;")) continue;
+            for (var m : cls.getMethods()) {
+                if (!"onSingleTapUp".equals(m.getName()) || !"Z".equals(m.getReturnType()) || AccessFlags.STATIC.isSet(m.getAccessFlags()) ||
+                    !refParams(m).equals(List.of("Landroid/view/MotionEvent;")) || m.getImplementation() == null) continue;
+                for (var call : instructions(m)) {
+                    if (call.getOpcode() != Opcode.INVOKE_VIRTUAL || !triggers.containsKey(ref(call))) continue;
+                    site = ref(call);
+                    sites++;
+                }
+            }
+        }
+        if (sites != 1) return List.of();
+        var owner = triggers.get(site).getKey();
+        var trigger = triggers.get(site).getValue();
+        var starts = new ArrayList<Method>();
+        var ends = new ArrayList<Method>();
+        for (var m : owner.getMethods()) {
+            int role = instantPressRole(m);
+            if (role == 1) starts.add(m);
+            if (role == 2) ends.add(m);
+        }
+        if (starts.size() != 1 || ends.size() != 1) return List.of();
+        var hooks = List.of(trigger, starts.get(0), ends.get(0));
+        int[] needed = {1, 3, 0};
+        for (int i = 0; i < hooks.size(); i++) {
+            var hook = hooks.get(i);
+            if (mediaTargets(hook).contains(0) || parameterRegister(hook, 0) < needed[i]) return List.of();
+        }
+        return hooks;
+    }
+
+    /**
+     * 1 for a press start, 2 for a press end: an instance void method handed one object, the press's source, that it adds
+     * to the controller's set of presses or removes from it, once. 0 for anything else.
+     */
+    static int instantPressRole(Method m) {
+        if (AccessFlags.STATIC.isSet(m.getAccessFlags()) || !"V".equals(m.getReturnType()) || m.getParameterTypes().size() != 1 ||
+            !m.getParameterTypes().get(0).toString().startsWith("L") || m.getImplementation() == null) return 0;
+        int source = parameterRegister(m, 1), adds = 0, removes = 0;
+        for (var call : instructions(m)) {
+            if (call.getOpcode() != Opcode.INVOKE_VIRTUAL) continue;
+            var args = instantArguments(call);
+            if (args.size() < 2 || args.get(1) != source) continue;
+            var target = ref(call);
+            if ("Ljava/util/AbstractCollection;->add(Ljava/lang/Object;)Z".equals(target)) adds++;
+            if ("Ljava/util/AbstractCollection;->remove(Ljava/lang/Object;)Z".equals(target)) removes++;
+        }
+        if (adds == 1 && removes == 0) return 1;
+        if (removes == 1 && adds == 0) return 2;
+        return 0;
+    }
+
+    static boolean isInstantTrigger(Method m) {
+        if (AccessFlags.STATIC.isSet(m.getAccessFlags()) || !"V".equals(m.getReturnType()) || !m.getParameterTypes().isEmpty() ||
+            m.getImplementation() == null) return false;
+        for (var i : m.getImplementation().getInstructions())
+            if (i instanceof ReferenceInstruction r && r.getReference() instanceof FieldReference f && INSTANT_COMPOSER.equals(f.getDefiningClass())) return true;
+        return false;
+    }
+
     static final String COROUTINE_STEP = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
 
     /**
@@ -2744,5 +2820,217 @@ final class Media {
         }
         if (consumers.size() == 1) sites.add(consumers.get(0));
         return sites;
+    }
+
+    static final String SEND_AUDIO_HANDLER = "Error renaming file in FilePickerSelectionHandler.kt";
+    static final String SEND_AUDIO_EVENT = "Lcom/facebook/xapp/messaging/composer/send/event/SendMessageEvent;";
+    static final String SEND_AUDIO_WAVEFORM = "Lcom/facebook/xapp/messaging/threadview/model/audio/WaveformData;";
+    static final String SEND_AUDIO_FROM_FILE = "Landroid/net/Uri;->fromFile(Ljava/io/File;)Landroid/net/Uri;";
+    static final String SEND_AUDIO_FILE = "Ljava/io/File;";
+    static final String SEND_AUDIO_URI = "Landroid/net/Uri;";
+    static final String SEND_AUDIO_STRING = "Ljava/lang/String;";
+
+    static String sendAudioString(Instruction i) {
+        return i instanceof ReferenceInstruction r && r.getReference() instanceof StringReference s ? s.getString() : null;
+    }
+
+    static FieldReference sendAudioField(Instruction i) {
+        return i instanceof ReferenceInstruction r && r.getReference() instanceof FieldReference f ? f : null;
+    }
+
+    static Set<String> sendAudioStrings(Method m) {
+        return m.getImplementation() == null ? Set.of() : stringsOf(m);
+    }
+
+    /** A class's instance field types, sorted. */
+    static List<String> sendAudioFieldTypes(ClassDef cls) {
+        var types = new ArrayList<String>();
+        for (var f : cls.getFields()) if (!AccessFlags.STATIC.isSet(f.getAccessFlags())) types.add(f.getType());
+        Collections.sort(types);
+        return types;
+    }
+
+    /** Messenger's media type enum, whose constants include AUDIO and FILE. Mirrors isMediaType in SendAudio.kt. */
+    static boolean sendAudioMediaType(ClassDef cls) {
+        if (cls == null || !"Ljava/lang/Enum;".equals(cls.getSuperclass())) return false;
+        Method init = null;
+        for (var m : cls.getMethods()) if ("<clinit>".equals(m.getName())) { if (init != null) return false; init = m; }
+        return init != null && sendAudioStrings(init).containsAll(List.of("AUDIO", "FILE"));
+    }
+
+    /** Whether the picked-file handler has its one media type store the hook can follow. Mirrors audioTypeSite in SendAudio.kt. */
+    static boolean sendAudioTypeSite(Method m, Map<String, ClassDef> byType) {
+        if (m.getImplementation() == null || !stringsOf(m).contains(SEND_AUDIO_HANDLER)) return false;
+        var code = instructions(m);
+        var landings = mediaTargets(m);
+        int sites = 0;
+        for (int i = 2; i < code.size(); i++) {
+            var put = code.get(i);
+            if (put.getOpcode() != Opcode.IPUT_OBJECT) continue;
+            var field = sendAudioField(put);
+            if (field == null || !sendAudioMediaType(byType.get(field.getType()))) continue;
+            int type = ((TwoRegisterInstruction) put).getRegisterA();
+            int builder = ((TwoRegisterInstruction) put).getRegisterB();
+            var load = code.get(i - 1);
+            var loaded = sendAudioField(load);
+            if (load.getOpcode() != Opcode.SGET_OBJECT || ((OneRegisterInstruction) load).getRegisterA() != type || loaded == null ||
+                !loaded.getDefiningClass().equals(field.getType())) continue;
+            int stored = -1;
+            for (int j = i - 2; j >= Math.max(0, i - 8); j--) {
+                var earlier = code.get(j);
+                var f = sendAudioField(earlier);
+                if (earlier.getOpcode() == Opcode.IPUT_OBJECT && ((TwoRegisterInstruction) earlier).getRegisterB() == builder && f != null &&
+                    f.getType().equals(SEND_AUDIO_URI) && f.getDefiningClass().equals(field.getDefiningClass())) { stored = j; break; }
+            }
+            if (stored < 0) continue;
+            int uri = ((TwoRegisterInstruction) code.get(stored)).getRegisterA();
+            boolean clear = true;
+            for (int k = stored + 1; k <= i + 1; k++) if (landings.contains(k)) clear = false;
+            for (int k = stored + 1; k < i; k++) if (pasteWrites(code.get(k), uri)) clear = false;
+            if (!clear || Math.max(type, Math.max(builder, uri)) > 15 || pasteReach(code, i + 1) == null || !pasteFree(code, i + 1, type)) continue;
+            sites++;
+        }
+        return sites == 1;
+    }
+
+    /**
+     * The message base the encrypted chats' composer's file sender shares with its other messages, or null when [m] isn't
+     * shaped like that sender. Mirrors fileSendSite in SendAudio.kt.
+     */
+    static String sendAudioSender(Method m, Map<String, ClassDef> byType) {
+        if (m.getImplementation() == null || !AccessFlags.STATIC.isSet(m.getAccessFlags()) || !"V".equals(m.getReturnType()) ||
+            m.getParameterTypes().isEmpty()) return null;
+        String fileType = m.getParameterTypes().get(0).toString();
+        var fileClass = byType.get(fileType);
+        if (!SEND_AUDIO_FILE.equals(fileType) && (fileClass == null || !SEND_AUDIO_FILE.equals(fileClass.getSuperclass()))) return null;
+        int parameters = m.getParameterTypes().size();
+        for (var p : m.getParameterTypes()) if ("J".contentEquals(p) || "D".contentEquals(p)) return null;
+        if (m.getImplementation().getRegisterCount() - parameters < 3 || mediaTargets(m).contains(0)) return null;
+        int first = parameterRegister(m, 0);
+        var code = instructions(m);
+        int fromFile = 0;
+        for (var i : code) if (SEND_AUDIO_FROM_FILE.equals(ref(i))) fromFile++;
+        if (fromFile != 1) return null;
+        var fileFields = new ArrayList<>(List.of(SEND_AUDIO_URI, SEND_AUDIO_STRING, SEND_AUDIO_STRING));
+        Collections.sort(fileFields);
+        int at = -1;
+        ClassDef message = null;
+        for (int i = 0; i < code.size(); i++) {
+            if (code.get(i).getOpcode() != Opcode.NEW_INSTANCE || !(((ReferenceInstruction) code.get(i)).getReference() instanceof TypeReference t)) continue;
+            var cls = byType.get(t.getType());
+            if (cls == null || !sendAudioFieldTypes(cls).equals(fileFields)) continue;
+            if (at >= 0) return null;
+            at = i;
+            message = cls;
+        }
+        if (at < 0) return null;
+        int spec = ((OneRegisterInstruction) code.get(at)).getRegisterA();
+        String base = message.getSuperclass();
+        if (base == null) return null;
+        int send = -1;
+        for (int i = 0; i < code.size(); i++) {
+            if (code.get(i).getOpcode() != Opcode.INVOKE_STATIC || !(((ReferenceInstruction) code.get(i)).getReference() instanceof MethodReference mr)) continue;
+            var params = new ArrayList<String>();
+            for (var p : mr.getParameterTypes()) params.add(p.toString());
+            if (!SEND_AUDIO_EVENT.equals(mr.getDefiningClass()) || !SEND_AUDIO_EVENT.equals(mr.getReturnType()) ||
+                !params.equals(List.of(base, SEND_AUDIO_STRING))) continue;
+            if (send >= 0) return null;
+            send = i;
+        }
+        if (send < 0 || send + 3 >= code.size()) return null;
+        var call = (FiveRegisterInstruction) code.get(send);
+        if (call.getRegisterC() != spec) return null;
+        int labelAt = -1;
+        for (int j = send - 1; j >= 0; j--) if (pasteWrites(code.get(j), call.getRegisterD())) { labelAt = j; break; }
+        if (labelAt < 0 || code.get(labelAt).getOpcode() != Opcode.CONST_STRING) return null;
+        var result = code.get(send + 1);
+        var dispatch = code.get(send + 2);
+        if (result.getOpcode() != Opcode.MOVE_RESULT_OBJECT || dispatch.getOpcode() != Opcode.INVOKE_STATIC ||
+            code.get(send + 3).getOpcode() != Opcode.RETURN_VOID) return null;
+        var d = (FiveRegisterInstruction) dispatch;
+        if (d.getRegisterCount() != 2 || d.getRegisterD() != ((OneRegisterInstruction) result).getRegisterA()) return null;
+        if (!(((ReferenceInstruction) dispatch).getReference() instanceof MethodReference dm) || !"V".equals(dm.getReturnType())) return null;
+        int composer = d.getRegisterC();
+        if (composer < first || composer >= first + parameters) return null;
+        for (int k = 0; k < send + 2; k++) if (pasteWrites(code.get(k), composer)) return null;
+        int highest = Math.max(first, composer);
+        for (int i = 0; i < code.size(); i++) {
+            var put = code.get(i);
+            var f = sendAudioField(put);
+            if (put.getOpcode() != Opcode.IPUT_OBJECT || ((TwoRegisterInstruction) put).getRegisterB() != spec || f == null ||
+                !base.equals(f.getDefiningClass())) continue;
+            int from = ((TwoRegisterInstruction) put).getRegisterA();
+            if (from < first || from >= first + parameters) return null;
+            for (int k = 0; k < i; k++) if (pasteWrites(code.get(k), from)) return null;
+            highest = Math.max(highest, from);
+        }
+        return highest > 15 ? null : base;
+    }
+
+    /** Whether one other message beside the file message has a length, an address, a waveform and a flag. Mirrors voiceMessage. */
+    static boolean sendAudioVoice(List<ClassDef> classes, String base) {
+        var voiceFields = new ArrayList<>(List.of("J", SEND_AUDIO_URI, "Z", SEND_AUDIO_WAVEFORM));
+        Collections.sort(voiceFields);
+        int voices = 0;
+        for (var cls : classes) {
+            if (!base.equals(cls.getSuperclass()) || !sendAudioFieldTypes(cls).equals(voiceFields)) continue;
+            boolean made = false;
+            for (var m : cls.getMethods())
+                if ("<init>".equals(m.getName()) && m.getParameterTypes().isEmpty() && !AccessFlags.STATIC.isSet(m.getAccessFlags())) made = true;
+            if (made) voices++;
+        }
+        return voices == 1;
+    }
+
+    /**
+     * send_audio: the older composer's picked-file handler, the encrypted chats' composer's file sender, and the methods
+     * that open File's pickers. Mirrors findSendAudio in SendAudio.kt.
+     */
+    static List<Method> sendAudio(List<ClassDef> classes) {
+        var byType = new HashMap<String, ClassDef>();
+        for (var cls : classes) byType.put(cls.getType(), cls);
+        Method handler = null;
+        for (var cls : classes) for (var m : cls.getMethods())
+            if (sendAudioStrings(m).contains(SEND_AUDIO_HANDLER)) { if (handler != null) return List.of(); handler = m; }
+        if (handler == null || !sendAudioTypeSite(handler, byType)) return List.of();
+        Method sender = null;
+        String base = null;
+        for (var cls : classes) for (var m : cls.getMethods()) {
+            String found = sendAudioSender(m, byType);
+            if (found == null) continue;
+            if (sender != null) return List.of();
+            sender = m;
+            base = found;
+        }
+        if (sender == null || !sendAudioVoice(classes, base)) return List.of();
+        var hooks = new ArrayList<Method>(List.of(handler, sender));
+        for (var cls : classes) {
+            Method init = null;
+            for (var m : cls.getMethods()) if ("<clinit>".equals(m.getName())) init = m;
+            if (init == null || !sendAudioStrings(init).containsAll(SEND_AUDIO_DOCUMENTS)) continue;
+            for (var m : cls.getMethods()) if (sendAudioPicker(m)) hooks.add(m);
+        }
+        return hooks.size() == 2 ? List.of() : hooks;
+    }
+
+    /** Types in every list of documents File's pickers offer. */
+    static final List<String> SEND_AUDIO_DOCUMENTS = List.of("application/pdf", "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+
+    /** One hand-off of a list of types to the picker intent this method makes, nothing jumping to it. Mirrors pickerTypesSite. */
+    static boolean sendAudioPicker(Method m) {
+        if (m.getImplementation() == null) return false;
+        var code = instructions(m);
+        int at = -1, sites = 0;
+        boolean typed = false;
+        for (int i = 0; i < code.size(); i++) {
+            var call = ref(code.get(i));
+            if ("Landroid/content/Intent;->setType(Ljava/lang/String;)Landroid/content/Intent;".equals(call)) typed = true;
+            if (code.get(i).getOpcode() != Opcode.INVOKE_VIRTUAL ||
+                !"Landroid/content/Intent;->putExtra(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;".equals(call)) continue;
+            at = i;
+            sites++;
+        }
+        return typed && sites == 1 && !mediaTargets(m).contains(at);
     }
 }

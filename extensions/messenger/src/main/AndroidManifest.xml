@@ -71,6 +71,7 @@
         <meta-data android:name="hush.feature.external_gallery" android:value="true" />
         <meta-data android:name="hush.feature.gallery_to_chat" android:value="true" />
         <meta-data android:name="hush.feature.paste_photo" android:value="true" />
+        <meta-data android:name="hush.feature.send_audio" android:value="true" />
         <meta-data android:name="hush.feature.instant_gallery" android:value="true" />
         <meta-data android:name="hush.feature.view_once_anywhere" android:value="true" />
         <meta-data android:name="hush.feature.text_style" android:value="true" />

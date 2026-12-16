@@ -858,6 +858,10 @@ final class SettingsText {
         ENGLISH.put("message_log_attachment", "Photo or attachment");
         ENGLISH.put("message_log_photo", "Photo");
         ENGLISH.put("message_log_photo_missing", "This photo couldn't be shown.");
+        ENGLISH.put("message_log_photo_hint", "Shown from the log's own copy, which stays encrypted on this phone. Save photo puts a copy in your gallery, where other apps can see it.");
+        ENGLISH.put("message_log_photo_save", "Save photo");
+        ENGLISH.put("message_log_photo_saved", "Photo saved to Pictures/HushMessenger.");
+        ENGLISH.put("message_log_photo_saved_file", "Photo saved.");
         ENGLISH.put("message_log_keep_photos", "Keep photos at full size");
         ENGLISH.put("message_log_keep_photos_help", "Downloads a photo as it's logged, at the size it was sent, so you can still see it after the sender unsends it. Without this the log keeps the small preview from the notification, and only in chats that aren't end-to-end encrypted. Photos use much more space than the rest of the log, and they go when their message does.");
         ENGLISH.put("message_log_keep_videos", "Keep videos");

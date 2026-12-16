@@ -6,11 +6,11 @@ package app.hushmessenger.patches.controls
  */
 internal object ExpectedTotals {
     /** Settings controls, each its own patch. */
-    const val CONTROLS = 133
+    const val CONTROLS = 134
     /** Controls whose description sends people to HushMessenger settings > Controls. */
-    const val DIRECTED_CONTROLS = 132
+    const val DIRECTED_CONTROLS = 133
     /** Controls declared through controlPatch, whose injection HookInjectionReplayTest replays on the real builds. */
-    const val REPLAYED_CONTROLS = 128
+    const val REPLAYED_CONTROLS = 129
     /**
      * Hook methods per 588 build, armv7 included (587: 324, with five AI mention rows to 588's six). Three of them read
      * the emoji drawer flag (586: seven), three hold back the active status (#243), one picks how a sent video
@@ -25,9 +25,13 @@ internal object ExpectedTotals {
      * Unsend dialog: its params, its middle button, and the unsend's success and failure (#207), and one answers the
      * games gate a video call asks before it offers games (#265), and one hands the keyboard check a bubble's own
      * height (#249), and one hands the log an encrypted chat's looked-up media address (#239), and one hands the log
-     * Messenger's queued lookup of an encrypted chat's new media (#70).
+     * Messenger's queued lookup of an encrypted chat's new media (#70), and five send an audio file picked with File as
+     * a voice message: the older composer's picked-file handler, the encrypted chats' composer's file sender and the three
+     * pickers File opens, and three
+     * time a held Instants shutter for Send Instants from your gallery, on the shutter's controller: its photo trigger
+     * and its press start and end (#161). The armv7 builds don't list those eight yet.
      */
-    const val HOOKS_588 = 377
+    const val HOOKS_588 = 385
     /** The complete synthetic discovery fixture, one method per expected hook. */
-    const val DISCOVERY_FIXTURE_HOOKS = 345
+    const val DISCOVERY_FIXTURE_HOOKS = 353
 }

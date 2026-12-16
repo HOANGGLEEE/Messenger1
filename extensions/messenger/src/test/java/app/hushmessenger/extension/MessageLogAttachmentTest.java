@@ -20,7 +20,9 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.After;
@@ -1016,17 +1018,147 @@ public class MessageLogAttachmentTest {
      */
     static final class StoreRow {
         final String pk;
-        final String preview = PREVIEW_TOKEN;
-        final String file = FILE_TOKEN;
+        final String preview;
+        final String file;
         final String type = "image/jpeg";
+        /** Where Messenger put the file once it had it, which a later lookup of the same row carries. */
+        final String path;
         final Long size = 52_000L;
         final Long length = 4_000L;
         final Long time;
 
         StoreRow(String pk, long time) {
+            this(pk, time, PREVIEW_TOKEN, FILE_TOKEN, null);
+        }
+
+        StoreRow(String pk, long time, String preview, String file, String path) {
             this.pk = pk;
+            this.preview = preview;
+            this.file = file;
+            this.path = path;
             this.time = time;
         }
+
+        /** The in-app address Messenger builds from this row. */
+        Uri address() {
+            return Uri.parse("content://" + Settings.appContext.getPackageName() + ".tam-attachment/" + pk + "/" + preview
+                + "/" + file + "?" + QUERY);
+        }
+    }
+
+    /** The entry of message [id], read back off the file. */
+    private static MessageLog.Entry entryOf(String id) {
+        for (MessageLog.Entry entry : MessageLog.entries()) if (id.equals(entry.id)) return entry;
+        throw new AssertionError("no entry for " + id);
+    }
+
+    /** The message of an encrypted chat's push as 588 hands it over: words, a time, and the picture's in-app address. */
+    private static Message pushedPhoto(StoreRow row) {
+        String address = row.address().toString();
+        Message message = Message.at(row.time);
+        message.A1D.add(Attachment.image(ImageData.of(AttachmentImageMap.of(new ImageUrl(0, 0, address)),
+            AttachmentImageMap.of(new ImageUrl(0, 0, address)))));
+        return message;
+    }
+
+    private static void receive(String id, Message message) {
+        Settings.incomingMessageId(id);
+        Settings.incomingMessageMedia(message);
+        Settings.recordReceivedMessage("Sent a photo", THREAD);
+        MessageLog.drain();
+    }
+
+    /**
+     * The order a phone's log showed for a photo that came out as its words alone: Messenger looks the row up, the push
+     * hands the message over with the same address on it, the sync hands it over again with words only, and the row comes
+     * back with a text changed. The photo is the message's own every time, whichever of those come and in what order.
+     */
+    @Test public void aPhotoWhoseAddressIsAlsoOnItsMessageIsKeptWithIt() throws Exception {
+        StoreRow row = new StoreRow("410775001", SENT, "preview-1", "file-1", null);
+        StoreRow again = new StoreRow("410775001", SENT, "preview-1", "file-1", "/data/media/file-1.jpg");
+        Runnable look = () -> Settings.encryptedMediaLookedUp(row, row.address());
+        Runnable lookAgain = () -> Settings.encryptedMediaLookedUp(again, again.address());
+        Runnable push = () -> receive(PHONE_ID, pushedPhoto(row));
+        Runnable sync = () -> receive(PHONE_ID, Message.at(SENT));
+        MessageLogAttachment.fetchOn = Runnable::run;
+        TamServer.files.put("file-1", FULL_JPEG);
+        Map<String, List<Runnable>> orders = new LinkedHashMap<>();
+        orders.put("as the phone had it", List.of(look, push, sync, lookAgain));
+        orders.put("the push alone", List.of(look, push));
+        orders.put("the push before the lookup", List.of(push, look));
+        orders.put("the push, then the changed row alone", List.of(push, lookAgain));
+        orders.put("the sync before the push", List.of(look, sync, push, lookAgain));
+        orders.put("the sync alone", List.of(sync, look, lookAgain));
+        for (Map.Entry<String, List<Runnable>> order : orders.entrySet()) {
+            MessageLogAttachment.forgetHeld();
+            assertTrue(MessageLog.clear());
+            MessageLog.forgetCaptures();
+            for (Runnable step : order.getValue()) step.run();
+            assertEquals(order.getKey(), 1, MessageLog.entries().size());
+            MessageLog.Entry kept = entryOf(PHONE_ID);
+            assertTrue(order.getKey(), kept.attachment);
+            assertEquals(order.getKey(), MessageLogAttachment.name(THREAD, PHONE_ID, MessageLogAttachment.PHOTO), kept.media);
+            assertArrayEquals(order.getKey(), FULL_JPEG, MessageLogMedia.open(Settings.appContext, kept.media));
+        }
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /**
+     * Two photos sent together reach the phone as two messages a few seconds apart, sent a second apart. Messenger hands
+     * the first photo's row over again once it has the file, with its path on it, and that's still the first photo:
+     * each message ends up with its own, whether the second message came before the repeat or after it, and with the
+     * address on the pushed message or not.
+     */
+    @Test public void twoPhotosSentTogetherEachGoWithTheirOwnMessage() throws Exception {
+        String nextId = "7532830352038041530";
+        byte[] other = Arrays.copyOf(FULL_JPEG, FULL_JPEG.length + 7);
+        TamServer.files.put("file-1", FULL_JPEG);
+        TamServer.files.put("file-2", other);
+        MessageLogAttachment.fetchOn = Runnable::run;
+        StoreRow first = new StoreRow("410775001", SENT, "preview-1", "file-1", null);
+        StoreRow again = new StoreRow("410775001", SENT, "preview-1", "file-1", "/data/media/file-1.jpg");
+        StoreRow second = new StoreRow("410775002", SENT + 1_000L, "preview-2", "file-2", null);
+        for (boolean nextFirst : new boolean[] {false, true}) for (boolean pushed : new boolean[] {false, true}) {
+            String order = "the repeat " + (nextFirst ? "after" : "before") + " the next message" + (pushed ? ", pushed" : "");
+            MessageLogAttachment.forgetHeld();
+            assertTrue(MessageLog.clear());
+            MessageLog.forgetCaptures();
+            if (pushed) receive(PHONE_ID, pushedPhoto(first));
+            receive(PHONE_ID, Message.at(SENT));
+            Settings.encryptedMediaLookedUp(first, first.address());
+            if (!nextFirst) Settings.encryptedMediaLookedUp(again, again.address());
+            if (pushed) receive(nextId, pushedPhoto(second));
+            receive(nextId, Message.at(SENT + 1_000L));
+            if (nextFirst) Settings.encryptedMediaLookedUp(again, again.address());
+            assertTrue(order, entryOf(nextId).media.isEmpty());
+            Settings.encryptedMediaLookedUp(second, second.address());
+            assertArrayEquals(order, FULL_JPEG, MessageLogMedia.open(Settings.appContext, entryOf(PHONE_ID).media));
+            assertArrayEquals(order, other, MessageLogMedia.open(Settings.appContext, entryOf(nextId).media));
+        }
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** A first try that read nothing doesn't end it: the changed row goes back to the message and is read again. */
+    @Test public void aRowLookedUpAgainGivesItsMessageAnotherTry() throws Exception {
+        MessageLogAttachment.fetchOn = Runnable::run;
+        StoreRow row = new StoreRow("410775001", SENT, "preview-1", "file-1", null);
+        StoreRow again = new StoreRow("410775001", SENT, "preview-1", "file-1", "/data/media/file-1.jpg");
+        receive(PHONE_ID, Message.at(SENT));
+        Settings.encryptedMediaLookedUp(row, row.address());
+        assertTrue(entryOf(PHONE_ID).media.isEmpty());
+        TamServer.files.put("file-1", FULL_JPEG);
+        Settings.encryptedMediaLookedUp(again, again.address());
+        assertArrayEquals(FULL_JPEG, MessageLogMedia.open(Settings.appContext, entryOf(PHONE_ID).media));
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** The same media written the msys:// way or with other tokens after it is still the same media. */
+    @Test public void mediaIsKnownByItsAddressWithoutItsQuery() {
+        String content = "content://com.facebook.orca.tam-attachment/1/p/f";
+        assertEquals(content, MessageLogAttachment.mediaKey(content + "?" + QUERY));
+        assertEquals(content, MessageLogAttachment.mediaKey("msys://com.facebook.orca.tam-attachment/1/p/f?x=1"));
+        assertEquals(content, MessageLogAttachment.mediaKey(content));
+        assertEquals("https://cdn.example.com/p.jpg", MessageLogAttachment.mediaKey("https://cdn.example.com/p.jpg?oh=1#top"));
     }
 
     /**
@@ -1140,11 +1272,13 @@ public class MessageLogAttachmentTest {
         Settings.incomingMessageMedia(Message.at(SENT + 1_000L));
         Settings.recordReceivedMessage("Sent a photo", THREAD);
         assertEquals(1, fetches.size());
-        Settings.encryptedMediaLookedUp(new StoreRow("410775009", SENT + 1_000L), lookedUpAddress());
+        StoreRow next = new StoreRow("410775009", SENT + 1_000L, "preview-9", "file-9", null);
+        Settings.encryptedMediaLookedUp(next, next.address());
         assertEquals(2, fetches.size());
         Settings.incomingMessageId("7532830352038041531");
         Settings.recordReceivedMessage("Sent a photo", THREAD);
-        Settings.encryptedMediaLookedUp(new StoreRow("410775010", SENT + 1_000L), lookedUpAddress());
+        StoreRow timeless = new StoreRow("410775010", SENT + 1_000L, "preview-10", "file-10", null);
+        Settings.encryptedMediaLookedUp(timeless, timeless.address());
         assertEquals(2, fetches.size());
         assertTrue(Settings.hookErrors.isEmpty());
     }

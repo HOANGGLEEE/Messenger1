@@ -201,6 +201,9 @@ hook inbox_typing LX/2Rd;->A0C(LX/2Rd;)Z
 hook inbox_typing LX/2mk;->DH3(LX/0LV;Lcom/facebook/messaging/model/threads/ThreadSummary;)LX/3E9;
 hook inbox_typing LX/2n1;->A03(Ljava/util/List;)V
 hook instant_gallery LX/S4K;->Eut(LX/2Wr;)V
+hook instant_hold LX/Rr7;->A07()V
+hook instant_hold LX/Rr7;->A08(LX/R3b;)V
+hook instant_hold LX/Rr7;->A09(LX/R3b;)V
 hook instants_button LX/21c;->A0G(LX/21c;)V
 hook instants_button LX/cwy;->A0a(LX/cwy;)V
 hook invisible_buttons LX/1oH;->onViewCreated(Landroid/view/View;Landroid/os/Bundle;)V
@@ -322,6 +325,11 @@ hook secure_chat LX/1oH;->onViewCreated(Landroid/view/View;Landroid/os/Bundle;)V
 hook select_all_bar LX/2UT;->DDe()Ljava/util/List;
 hook select_all_click LX/2UT;->ETa(Landroid/view/View;Ljava/lang/String;Ljava/lang/String;I)V
 hook select_all_state LX/25F;->A00(Lcom/google/common/collect/ImmutableList;)V
+hook send_audio LX/5Dm;->A00([Ljava/lang/String;)Landroid/content/Intent;
+hook send_audio LX/6rS;->A00()Z
+hook send_audio LX/BCW;->A04(LX/0KP;Lcom/facebook/ui/media/attachments/model/MediaResource;LX/4nJ;Ljava/lang/String;Ljava/lang/String;)V
+hook send_audio LX/Pvv;->call()Ljava/lang/Object;
+hook send_audio Lcom/facebook/messaging/filesharing/plugins/entrypoint/FileShareComposerEntrypointImplementation;->A00(LX/HoB;Lcom/facebook/messaging/filesharing/plugins/entrypoint/FileShareComposerEntrypointImplementation;)V
 hook share_story LX/PU3;->A9m()V
 hook share_story Lcom/facebook/messaging/sharing/broadcastflow/mutation/loader/plugins/sections/morewaystoshare/hoisted/BroadcastFlowHoistedMoreWaysToShareSectionsLoader;->A01()V
 hook share_story_target LX/7dm;->onActivityCreated(Landroid/os/Bundle;)V

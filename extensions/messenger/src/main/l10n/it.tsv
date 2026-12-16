@@ -766,6 +766,10 @@ message_log_rename_failed	Impossibile salvare il nome. Riprova.
 message_log_attachment	Foto o allegato
 message_log_photo	Foto
 message_log_photo_missing	Non è stato possibile mostrare questa foto.
+message_log_photo_hint	Mostrata dalla copia del registro, che resta cifrata su questo telefono. Salva foto mette una copia nella galleria, dove altre app possono vederla.
+message_log_photo_save	Salva foto
+message_log_photo_saved	Foto salvata in Pictures/HushMessenger.
+message_log_photo_saved_file	Foto salvata.
 message_log_keep_photos	Conserva le foto a grandezza piena
 message_log_keep_photos_help	Scarica una foto quando viene registrata, alla dimensione con cui è stata inviata, così puoi vederla anche dopo che chi l'ha mandata ne annulla l'invio. Senza questo il registro tiene la piccola anteprima della notifica, e solo nelle chat che non sono crittografate end-to-end. Le foto occupano molto più spazio del resto del registro, e se ne vanno insieme al loro messaggio.
 message_log_keep_videos	Conserva i video
@@ -1101,8 +1105,10 @@ gallery_to_chat.title	Metti le scelte della galleria nella chat
 gallery_to_chat.description	Con Apri la tua app galleria attivo, quello che scegli va nella casella del messaggio della chat come con la galleria di Messenger, invece che nell'editor o nel foglio Invia a. Non parte niente finché non tocchi Invia. Una chat già aperta va riaperta.
 paste_photo.title	Incolla una foto nella chat
 paste_photo.description	Una foto che incolli in una chat va nella casella del messaggio come una scelta dalla galleria, invece di partire da sola. Non parte niente finché non tocchi Invia, così puoi aggiungere una didascalia o cambiare idea. Il testo incollato e le GIF della tastiera funzionano come prima. Una chat già aperta va riaperta.
+send_audio.title	Invia file audio come messaggi vocali
+send_audio.description	Un file audio che invii con File nel menu che il + apre in una chat, ad esempio un MP3, parte come messaggio vocale che l'altra persona ascolta direttamente nella chat invece che come file da scaricare.
 instant_gallery.title	Invia Instants dalla galleria
-instant_gallery.description	Toccare l'otturatore in Instants apre l'app galleria del telefono invece di scattare una foto. La foto che scegli parte come Instant, tagliata nella forma della fotocamera. Esci dalla galleria e non viene inviato niente.
+instant_gallery.description	Tenere premuto l'otturatore in Instants per circa mezzo secondo apre l'app galleria del telefono invece di scattare una foto; un tocco scatta ancora come sempre. La foto che scegli parte come Instant, tagliata nella forma della fotocamera. Esci dalla galleria e non viene inviato niente.
 view_once_anywhere.title	Visualizza una volta in ogni chat
 view_once_anywhere.description	La galleria di Messenger mostra l'interruttore Visualizza una volta solo in alcune chat, quindi un gruppo non lo ha mai. Questo lo offre ovunque si apra la galleria. Se il Messenger dell'altra persona lo tratta davvero come Visualizza una volta dipende comunque da Meta.
 external_browser.title	Apri i link web all'esterno

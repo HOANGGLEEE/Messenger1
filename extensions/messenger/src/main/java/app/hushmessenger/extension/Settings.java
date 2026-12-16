@@ -1517,7 +1517,7 @@ public final class Settings {
     private static final ThreadLocal<String> INCOMING_LINK = new ThreadLocal<>();
     /** What the incoming message's attachments carry, in words, when none of it can be kept. */
     private static final ThreadLocal<String> INCOMING_SHAPE = new ThreadLocal<>();
-    /** The times on an incoming message with nothing to keep, which pair it with Messenger's later lookup (#239). */
+    /** The times on an incoming message with nothing to keep or an encrypted chat's, which pair it with Messenger's lookup (#239). */
     private static final ThreadLocal<long[]> INCOMING_TIMES = new ThreadLocal<>();
 
     public static void incomingMessageMedia(Object message) {
@@ -1533,14 +1533,12 @@ public final class Settings {
         if (found == null) INCOMING_MEDIA.remove();
         else INCOMING_MEDIA.set(found);
         // Said only if the message turns out to have no words, the way a photo or video comes (#239).
-        if (found == null && (MessageLogAttachment.kept(MessageLogAttachment.PHOTO)
-                || MessageLogAttachment.kept(MessageLogAttachment.VIDEO))) {
-            INCOMING_SHAPE.set(MessageLogAttachment.shapeOf(message));
-            INCOMING_TIMES.set(MessageLogAttachment.timesOf(message));
-        } else {
-            INCOMING_SHAPE.remove();
-            INCOMING_TIMES.remove();
-        }
+        boolean kept = MessageLogAttachment.kept(MessageLogAttachment.PHOTO) || MessageLogAttachment.kept(MessageLogAttachment.VIDEO);
+        if (found == null && kept) INCOMING_SHAPE.set(MessageLogAttachment.shapeOf(message));
+        else INCOMING_SHAPE.remove();
+        // An encrypted chat's message waits for Messenger's lookup by its time, with media of its own on it or not.
+        if ((found == null || found.kind == null) && kept) INCOMING_TIMES.set(MessageLogAttachment.timesOf(message));
+        else INCOMING_TIMES.remove();
         String link = MessageLogLink.shared(message);
         if (link == null) INCOMING_LINK.remove();
         else INCOMING_LINK.set(link);
@@ -1627,7 +1625,7 @@ public final class Settings {
         long[] times = INCOMING_TIMES.get();
         INCOMING_TIMES.remove();
         // Noted before the record, whose wait for a lookup reads them.
-        if (media == null) MessageLogAttachment.noteTimes(id, times);
+        if (media == null || media.kind == null) MessageLogAttachment.noteTimes(id, times);
         if (media == null && shape != null && (text == null || !MessageLogAttachment.NO_ATTACHMENT.equals(shape))) {
             android.util.Log.i("HushMessenger", "message_log: a message " + (text == null ? "with no words" : "with words")
                 + " came with nothing the log can keep (" + shape + "; its id is "
@@ -2627,6 +2625,53 @@ public final class Settings {
     public static boolean suppressUnsent(boolean original, String messageId) {
         if (original && wouldUse("keep_unsent") && isKeptUnsent(messageId)) return false;
         return original;
+    }
+
+    /** Kept message ids whose row was already reported by {@link #suppressUnsentRow}, so each is logged once. */
+    private static final Set<String> REPORTED_KEPT_ROWS = Collections.synchronizedSet(new HashSet<String>());
+    private static final int REPORTED_KEPT_ROWS_LIMIT = 64;
+
+    /**
+     * The unsent flag of a list wrapper row Messenger marked unsent, on a build that also says whether the row is its own
+     * "deleted a message" placeholder. A placeholder keeps the flag: Messenger draws it in its small italic "deleted"
+     * bubble only while the flag is set, and that bubble shows the row's text, which already carries the kept words. Any
+     * other row of a kept message loses the flag, so it shows as the message it was. Encrypted chats' rows keep their
+     * flag and go through {@link #keptUnsentPlaceholder} instead.
+     */
+    public static boolean suppressUnsentRow(boolean placeholder, String messageId) {
+        if (!wouldUse("keep_unsent") || !isKeptUnsent(messageId)) return true;
+        if (REPORTED_KEPT_ROWS.size() < REPORTED_KEPT_ROWS_LIMIT && REPORTED_KEPT_ROWS.add(messageId)) {
+            android.util.Log.i("HushMessenger", "keep_unsent: " + (placeholder
+                ? "an unsent message's \"deleted a message\" row keeps Messenger's own look"
+                : "an unsent message's own row is shown as the message it was"));
+        }
+        return placeholder;
+    }
+
+    /**
+     * Whether an encrypted chat's row of an unsent message, one Messenger doesn't already call its "deleted a message"
+     * placeholder, reads as one. 588's encrypted group chats show an unsent message in its own row, where 1-1 chats add
+     * a placeholder row, and the row has nothing left but the words {@link #labelKeptUnsentRow} kept. Clearing its unsent
+     * flag drew a stretched bubble with Messenger's "deleted a message" line under the words; as a placeholder, with
+     * the flag still set, it gets the same small italic bubble with "[unsent]" and the words as in a 1-1 chat.
+     */
+    public static boolean keptUnsentPlaceholder(String messageId) {
+        if (!wouldUse("keep_unsent") || !isKeptUnsent(messageId)) return false;
+        if (REPORTED_KEPT_ROWS.size() < REPORTED_KEPT_ROWS_LIMIT && REPORTED_KEPT_ROWS.add("placeholder:" + messageId)) {
+            android.util.Log.i("HushMessenger", "keep_unsent: an unsent message's own row is shown as Messenger's \"deleted a message\" row, with its words");
+        }
+        return true;
+    }
+
+    /**
+     * The message log just marked [messageId] unsent, and [text] is what it logged for the message. With Keep unsent
+     * messages on, the chat's row shows those words when no others were kept for it: a photo's row has none of its own,
+     * and its notification can be gone by the time it's unsent, so {@link #unsentRecall} finds none there either.
+     */
+    static void keepLoggedWords(String messageId, String text) {
+        if (messageId == null || messageId.isEmpty() || text == null || text.isEmpty() || !wouldUse("keep_unsent")) return;
+        if (ROW_TEXT.containsKey(messageId) || UnsentWords.words(messageId) != null) return;
+        UnsentWords.keep(messageId, text);
     }
 
     static final int ROW_TEXT_LIMIT = 1024;

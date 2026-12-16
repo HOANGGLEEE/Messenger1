@@ -67,7 +67,8 @@ private fun mirrored(classes: Iterable<ClassDef>, skip: Set<String>, find: (List
         if (swap.isNotEmpty()) {
             val starved = list.map { it.withMethods(swap) }
             val saved = listOf(messageTextGetterName, messageIdGetterName, messageIsUnsentGetterName, messageOtidGetterName, messageRowInterface,
-                messageTimestampGetterName, messageSenderGetterName, messageContentTypeGetterName, messageContentSubtypeGetterName)
+                messageTimestampGetterName, messageSenderGetterName, messageContentTypeGetterName, messageContentSubtypeGetterName,
+                messagePlaceholderGetterName)
             val savedLog = messageLogContract
             val savedQuiet = quietChatContract
             val savedThreads = readReceiptThreadFields
@@ -84,6 +85,8 @@ private fun mirrored(classes: Iterable<ClassDef>, skip: Set<String>, find: (List
             val savedGalleryChat = galleryChatRoute
             val savedViewOnce = viewOnceGate
             val savedPaste = pasteRoute
+            val savedSendAudio = sendAudioRoute
+            val savedShutter = instantShutterCall
             val savedCircle = vitoCircleField
             val savedTile = tileShapeSetter
             val savedPinGetters = pinLimitGetters
@@ -103,6 +106,7 @@ private fun mirrored(classes: Iterable<ClassDef>, skip: Set<String>, find: (List
                 messageSenderGetterName = saved[6]
                 messageContentTypeGetterName = saved[7]
                 messageContentSubtypeGetterName = saved[8]
+                messagePlaceholderGetterName = saved[9]
                 messageLogContract = savedLog
                 quietChatContract = savedQuiet
                 readReceiptThreadFields = savedThreads
@@ -119,6 +123,8 @@ private fun mirrored(classes: Iterable<ClassDef>, skip: Set<String>, find: (List
                 galleryChatRoute = savedGalleryChat
                 viewOnceGate = savedViewOnce
                 pasteRoute = savedPaste
+                sendAudioRoute = savedSendAudio
+                instantShutterCall = savedShutter
                 vitoCircleField = savedCircle
                 tileShapeSetter = savedTile
                 pinLimitGetters = savedPinGetters

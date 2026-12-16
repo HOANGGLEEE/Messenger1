@@ -147,6 +147,18 @@ public class SettingsTest {
         }
     }
 
+    /** Messenger's "deleted a message" row keeps its flag, so it keeps the small italic bubble that shows its words. */
+    @Test public void aKeptMessagesPlaceholderRowKeepsItsUnsentFlag() {
+        Settings.preferences.edit().putBoolean("keep_unsent", true).commit();
+        Settings.recordUnsent("retained-message");
+        assertTrue(Settings.suppressUnsentRow(true, "retained-message"));
+        assertFalse(Settings.suppressUnsentRow(false, "retained-message"));
+        assertTrue(Settings.suppressUnsentRow(false, "other-message"));
+        assertTrue(Settings.suppressUnsentRow(false, null));
+        Settings.preferences.edit().putBoolean("keep_unsent", false).commit();
+        assertTrue(Settings.suppressUnsentRow(false, "retained-message"));
+    }
+
     /** An encrypted chat's text row with no time on record, the way the rows below that don't test the time read. */
     private static String textRow(String text, String messageId, String threadingId) {
         return Settings.labelKeptUnsentRow(text, messageId, threadingId, 0, 0, 1, 0);

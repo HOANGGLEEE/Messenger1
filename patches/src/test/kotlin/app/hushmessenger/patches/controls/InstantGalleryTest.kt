@@ -30,6 +30,12 @@ import kotlin.test.assertTrue
 /** The capture callback under its 354 name, which the synthetic profile keeps. */
 internal const val SYNTHETIC_INSTANT_CAPTURE = "LX/VKB;->EKR(LX/2rP;)V"
 
+/** The shutter controller's photo trigger, press start and press end, under the synthetic profile's names. */
+internal const val SYNTHETIC_INSTANT_TRIGGER = "LX/VKs;->A07()V"
+internal const val SYNTHETIC_INSTANT_PRESS_START = "LX/VKs;->A09(LX/VKp;)V"
+internal const val SYNTHETIC_INSTANT_PRESS_END = "LX/VKs;->A08(LX/VKp;)V"
+internal val SYNTHETIC_INSTANT_HOLD = setOf(SYNTHETIC_INSTANT_TRIGGER, SYNTHETIC_INSTANT_PRESS_START, SYNTHETIC_INSTANT_PRESS_END)
+
 private const val CAPTURE_OWNER = "LX/VKB;"
 private const val CAPTURE_RESULT = "LX/2rP;"
 private const val ARMV7_RESULT = "LX/2rp;"
@@ -41,6 +47,20 @@ private const val FRAME_GETTER = "LX/T5d;->A0S($CAPTURE_RESULT)$BITMAP"
 private const val ARMV7_GETTER = "$ARMV7_RESULT->A09()Ljava/lang/Object;"
 private const val CAPTURE_CALL = "Lapp/hushmessenger/extension/InstantGallery;->capture(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;)I"
 private const val FRAME_CALL = "Lapp/hushmessenger/extension/InstantGallery;->frame($BITMAP)$BITMAP"
+private const val SHUTTER_CALL = "Lapp/hushmessenger/extension/InstantGallery;->shutter()Z"
+private const val PRESS_DOWN_CALL = "Lapp/hushmessenger/extension/InstantGallery;->pressDown(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;)V"
+private const val PRESS_UP_CALL = "Lapp/hushmessenger/extension/InstantGallery;->pressUp(Ljava/lang/Object;)V"
+private const val SOURCE = "LX/VKp;"
+private const val PRESSES = "Ljava/util/EnumSet;"
+private const val ADD = "Ljava/util/AbstractCollection;->add(Ljava/lang/Object;)Z"
+private const val REMOVE = "Ljava/util/AbstractCollection;->remove(Ljava/lang/Object;)Z"
+
+private const val TAP_OWNER = "LX/VKt;"
+private const val DIAL = "LX/VKr;"
+private const val TRIGGER_OWNER = "LX/VKs;"
+private const val TRIGGER = "$TRIGGER_OWNER->A07()V"
+private const val MOTION = "Landroid/view/MotionEvent;"
+private const val GESTURES = "Landroid/view/GestureDetector\$OnGestureListener;"
 
 private fun staticRead(register: Int) = "invoke-static {p1}, $FRAME_GETTER\nmove-result-object v$register"
 private fun armv7Read(register: Int) = "invoke-virtual {p1}, $ARMV7_GETTER\nmove-result-object v$register\ncheck-cast v$register, $BITMAP"
@@ -122,8 +142,79 @@ private fun capture(
 
 private fun fixture(method: MutableMethod = capture()): List<MutableClass> = listOf(fixtureClass(method.definingClass, listOf(method)))
 
-/** The capture handler on its own, for the complete discovery fixture. */
-internal fun instantGalleryFixture(): List<MutableClass> = fixture()
+/**
+ * Rv5's onSingleTapUp cut down from 588 (5 registers, so p0 is v3 and p1 v4): the dial checks the tap landed on the
+ * shutter, then the controller's photo trigger takes the photo. The one tap handler that calls it names the controller.
+ */
+private val TAP_BODY = """
+    iget-object v0, p0, $TAP_OWNER->A00:$DIAL
+    invoke-virtual {p1}, $MOTION->getX()F
+    move-result v1
+    invoke-virtual {p1}, $MOTION->getY()F
+    move-result v2
+    invoke-static {v0, v1, v2}, $DIAL->A05(${DIAL}FF)Z
+    move-result v1
+    if-eqz v1, :missed
+    iget-object v0, v0, $DIAL->A06:$TRIGGER_OWNER
+    invoke-virtual {v0}, $TRIGGER
+    const/4 v0, 0x1
+    return v0
+    :missed
+    const/4 v0, 0x0
+    return v0
+""".trimIndent()
+
+/** Rr7.A07 cut down: the photo trigger checks the Instants composer before it takes the photo. */
+private val TRIGGER_BODY = """
+    iget-object v0, p0, $TRIGGER_OWNER->A03:$INSTANT_COMPOSER
+    iget-boolean v0, v0, $INSTANT_COMPOSER->A1n:Z
+    return-void
+""".trimIndent()
+
+/** Rr7.A09 cut down from 588 (5 registers, so p0 is v3 and p1 v4): a press starts by joining the controller's presses. */
+private val PRESS_START_BODY = """
+    iget-object v1, p0, $TRIGGER_OWNER->A04:$PRESSES
+    invoke-virtual {v1, p1}, $ADD
+    move-result v0
+    if-eqz v0, :already
+    invoke-virtual {p0}, $TRIGGER_OWNER->A02()V
+    :already
+    return-void
+""".trimIndent()
+
+/** Rr7.A08 cut down to no locals at all (2 registers, so p0 is v0 and p1 v1): a press ends by leaving the presses. */
+private val PRESS_END_BODY = """
+    iget-object p0, p0, $TRIGGER_OWNER->A04:$PRESSES
+    invoke-virtual {p0, p1}, $REMOVE
+    return-void
+""".trimIndent()
+
+private fun tap(body: String = TAP_BODY, id: String = "$TAP_OWNER->onSingleTapUp($MOTION)Z", registers: Int = 5) =
+    fixtureMethod(id, body, registers)
+
+private fun trigger(body: String = TRIGGER_BODY, id: String = TRIGGER, registers: Int = 2) = fixtureMethod(id, body, registers)
+
+private fun pressStart(body: String = PRESS_START_BODY, id: String = SYNTHETIC_INSTANT_PRESS_START, registers: Int = 5) =
+    fixtureMethod(id, body, registers)
+
+private fun pressEnd(body: String = PRESS_END_BODY, id: String = SYNTHETIC_INSTANT_PRESS_END) = fixtureMethod(id, body, registers = 2)
+
+/**
+ * The shutter's listener, a gesture listener unless [interfaces] says otherwise, and the controller: its trigger, its
+ * press start and end (each left out when null), and [more] of its methods.
+ */
+private fun holdFixture(
+    tap: MutableMethod = tap(),
+    trigger: MutableMethod = trigger(),
+    start: MutableMethod? = pressStart(),
+    end: MutableMethod? = pressEnd(),
+    more: List<MutableMethod> = emptyList(),
+    interfaces: List<String> = listOf(GESTURES),
+): List<MutableClass> = listOf(fixtureClass(tap.definingClass, listOf(tap), interfaces = interfaces),
+    fixtureClass(trigger.definingClass, listOfNotNull(trigger, start, end) + more))
+
+/** The capture handler and the shutter's controller, for the complete discovery fixture. */
+internal fun instantGalleryFixture(): List<MutableClass> = fixture() + holdFixture()
 
 private fun Method.code() = implementation!!.instructions.toList()
 
@@ -144,6 +235,108 @@ class InstantGalleryTest {
     }
 
     private fun found(classes: List<MutableClass>) = mirroredControls(classes).getValue(INSTANT_GALLERY)
+
+    private fun foundHold(classes: List<MutableClass>) = mirroredControls(classes).getValue(INSTANT_HOLD)
+
+    @Test fun findsTheShuttersController() {
+        assertEquals(listOf(SYNTHETIC_INSTANT_TRIGGER, SYNTHETIC_INSTANT_PRESS_START, SYNTHETIC_INSTANT_PRESS_END),
+            foundHold(holdFixture()).map { it.hookId() })
+        assertEquals(TRIGGER, instantShutterCall)
+        validateControls(mirroredControls(holdFixture()), setOf(INSTANT_HOLD))
+        assertEquals(SYNTHETIC_INSTANT_HOLD, SYNTHETIC_PROFILE.hooks.getValue(INSTANT_HOLD))
+        assertEquals(setOf("LX/Rr7;->A07()V", "LX/Rr7;->A08(LX/R3b;)V", "LX/Rr7;->A09(LX/R3b;)V"), BASE_PROFILE.hooks.getValue(INSTANT_HOLD))
+        assertEquals(InstantHoldRole.TRIGGER, trigger().validateInstantHold())
+        assertEquals(InstantHoldRole.PRESS_START, pressStart().validateInstantHold())
+        // The press end only hands on its own parameter, so it needs no locals.
+        assertEquals(InstantHoldRole.PRESS_END, pressEnd().validateInstantHold())
+    }
+
+    @Test fun controllerLookalikesAreNotFound() {
+        val other = "LX/VKq;->A07()V"
+        val elsewhere = "LX/VKo;"
+        val cases = mapOf(
+            "not a gesture listener" to holdFixture(interfaces = emptyList()),
+            "a trigger that doesn't touch the composer" to holdFixture(trigger = trigger(TRIGGER_BODY.replace(INSTANT_COMPOSER, "LX/Zq1;"))),
+            "a static trigger" to holdFixture(tap(TAP_BODY.replace("invoke-virtual {v0}, $TRIGGER", "invoke-static {v0}, $TRIGGER_OWNER->A07(${TRIGGER_OWNER})V")),
+                trigger(TRIGGER_BODY.replace("p0", "v1"), "$TRIGGER_OWNER->A07(${TRIGGER_OWNER})V")),
+            "a trigger that takes something" to holdFixture(tap(TAP_BODY.replace("invoke-virtual {v0}, $TRIGGER", "invoke-virtual {v0, v1}, $TRIGGER_OWNER->A07(Z)V")),
+                trigger(id = "$TRIGGER_OWNER->A07(Z)V", registers = 3)),
+            "the long press handler" to holdFixture(tap(id = "$TAP_OWNER->onLongPress($MOTION)Z")),
+            "two tap handlers call the trigger" to holdFixture() + holdFixture(tap(id = "LX/VKu;->onSingleTapUp($MOTION)Z"), trigger(id = other))
+                .filter { it.type == "LX/VKu;" },
+            "the trigger twice" to holdFixture(tap(TAP_BODY.replace("const/4 v0, 0x1\nreturn v0", "invoke-virtual {v0}, $TRIGGER\nconst/4 v0, 0x1\nreturn v0"))),
+            "no press start" to holdFixture(start = null),
+            "no press end" to holdFixture(end = null),
+            "two press starts" to holdFixture(more = listOf(pressStart(id = "$TRIGGER_OWNER->A0A($SOURCE)V"))),
+            "two press ends" to holdFixture(more = listOf(pressEnd(id = "$TRIGGER_OWNER->A0B($SOURCE)V"))),
+            "a press that joins and leaves" to holdFixture(start = pressStart(PRESS_START_BODY.replace(":already\n",
+                ":already\ninvoke-virtual {v1, p1}, $REMOVE\nmove-result v0\n"))),
+            "a press that joins twice" to holdFixture(start = pressStart(PRESS_START_BODY.replace(":already\n",
+                ":already\ninvoke-virtual {v1, p1}, $ADD\nmove-result v0\n"))),
+            "a press start that adds something else" to holdFixture(start = pressStart(PRESS_START_BODY.replace("{v1, p1}", "{v1, p0}"))),
+            "a press start that returns something" to holdFixture(start = pressStart(PRESS_START_BODY.replace("return-void", "return v0"),
+                "$TRIGGER_OWNER->A09($SOURCE)Z")),
+            "the press end on another class" to holdFixture(end = null) +
+                fixtureClass(elsewhere, listOf(pressEnd(PRESS_END_BODY.replace(TRIGGER_OWNER, elsewhere), "$elsewhere->A08($SOURCE)V"))),
+        )
+        for ((case, classes) in cases) {
+            assertTrue(foundHold(classes).isEmpty(), case)
+            assertFailsWith<PatchException>(case) { validateControls(mirroredControls(classes), setOf(INSTANT_HOLD)) }
+        }
+    }
+
+    // Found, but each would break the photo or the press it hooks, so the hold is refused and nothing is edited.
+    @Test fun aControllerItCantEditSafelyIsRefused() {
+        val looped = trigger(":top\n$TRIGGER_BODY".replace("return-void", "if-nez v0, :top\nreturn-void"))
+        val bare = trigger(TRIGGER_BODY.replace("v0", "p0"), registers = 1)
+        val cramped = pressStart(registers = 4)
+        val cases = mapOf(
+            "a branch to the trigger's start" to (looped to holdFixture(trigger = looped)),
+            "a trigger with no locals" to (bare to holdFixture(trigger = bare)),
+            "a press start with two locals" to (cramped to holdFixture(start = cramped)),
+        )
+        for ((case, refused) in cases) {
+            val (method, classes) = refused
+            // Found all the same, and CompatReport, which the mirror holds to the patch's proof, refuses it too.
+            assertEquals(3, foundHold(classes).size, case)
+            assertFailsWith<PatchException>(case) { method.validateInstantHold() }
+        }
+        foundHold(holdFixture(trigger = looped))
+        val before = looped.code()
+        assertFailsWith<PatchException> { injectControl(INSTANT_HOLD, mapOf(INSTANT_HOLD to listOf(looped))) }
+        assertEquals(before, looped.code())
+        // Only the controller's own methods, and only once the tap named it.
+        assertFailsWith<PatchException> { trigger(id = "LX/VKo;->A07()V").validateInstantHold() }
+        instantShutterCall = null
+        assertFailsWith<PatchException> { trigger().validateInstantHold() }
+    }
+
+    @Test fun eachPressIsTimedAndAHeldPressesOwnPhotoIsAsked() {
+        foundHold(holdFixture())
+        val methods = listOf(trigger(), pressStart(), pressEnd())
+        val before = methods.map { it.code() }
+        injectControl(INSTANT_HOLD, mapOf(INSTANT_HOLD to methods))
+        val (trigger, start, end) = methods.map { it.code() }
+        // The trigger asks first, and goes on to the photo as it was unless the extension says this one is skipped.
+        assertEquals(SHUTTER_CALL, trigger[0].reference())
+        assertEquals(Opcode.MOVE_RESULT, trigger[1].opcode)
+        assertEquals(0, (trigger[1] as OneRegisterInstruction).registerA)
+        assertEquals(Opcode.IF_EQZ, trigger[2].opcode)
+        assertEquals(4, trigger.branchTarget(2))
+        assertEquals(Opcode.RETURN_VOID, trigger[3].opcode)
+        assertEquals(before[0].map { it.opcode }, trigger.drop(4).map { it.opcode })
+        // The press start hands over the controller, the press's source and the trigger's name.
+        assertEquals(listOf(0 to 3, 1 to 4), start.take(2).map { (it as TwoRegisterInstruction).let { move -> move.registerA to move.registerB } })
+        assertEquals(listOf(Opcode.MOVE_OBJECT_FROM16, Opcode.MOVE_OBJECT_FROM16, Opcode.CONST_STRING), start.take(3).map { it.opcode })
+        assertEquals("A07", ((start[2] as ReferenceInstruction).reference as StringReference).string)
+        assertEquals(PRESS_DOWN_CALL, start[3].reference())
+        assertEquals(before[1].map { it.opcode }, start.drop(4).map { it.opcode })
+        // The press end hands over its source from p1, with no locals of its own.
+        val call = end[0] as RegisterRangeInstruction
+        assertEquals(PRESS_UP_CALL, end[0].reference())
+        assertEquals(1 to 1, call.startRegister to call.registerCount)
+        assertEquals(before[2].map { it.opcode }, end.drop(1).map { it.opcode })
+    }
 
     @Test fun findsTheCaptureCallback() {
         assertEquals(listOf(SYNTHETIC_INSTANT_CAPTURE), found(fixture()).map { it.hookId() })

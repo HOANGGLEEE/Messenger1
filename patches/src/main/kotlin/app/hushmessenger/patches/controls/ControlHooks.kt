@@ -119,6 +119,8 @@ internal var messageTimestampGetterName: String = ""
 internal var messageSenderGetterName: String = ""
 internal var messageContentTypeGetterName: String = ""
 internal var messageContentSubtypeGetterName: String = ""
+/** The row's is_placeholder getter, or empty on a build whose debug writer doesn't name it. */
+internal var messagePlaceholderGetterName: String = ""
 internal var messageRowInterface: String = ""
 
 internal fun Method.hookId() = "$definingClass->$name(${parameterTypes.joinToString("")})$returnType"
@@ -135,7 +137,7 @@ private fun sharedChecks(): List<WalkCheck> = listOf(
     callButtonShapes, summaryPillHandlers, homeHeaders, composerResults, cameraLaunches, chatCameraFactories,
     captureLaunchers, launcherStarts, cameraUriChecks, internalFileOpens, galleryItemsShapes, galleryHandlerShapes,
     inboundCopies, tempFolderChecks, configHolders, playoutSwitches, playoutWriters, recordHandovers, recentMediaDetectors,
-    attributionUploads, instantCaptures, pinLimitLoaders, sharedFlagReaders, aiMentionShapes, imagineYourselfReaders, headerRenders, logBars,
+    attributionUploads, instantCaptures, instantTaps, instantTriggers, pinLimitLoaders, sharedFlagReaders, aiMentionShapes, imagineYourselfReaders, headerRenders, logBars,
     ringMountClasses, roundingPrinterClasses, legacyRoundings, tileShapeFlags, messageDebugStrings,
     profileMenuBuilders, profileCallRows, recoveryCodeRows, noteLimitMethods, contactMenuRows, contactDeleteCallbacks, unsendFailures, unsendChecks,
     searchResultSources, searchSectionTypes, aiChatLaunchers,
@@ -331,12 +333,14 @@ private fun findControlsIn(classes: Iterable<ClassDef>, community: CommunityInbo
     found.getValue(SYSTEM_CAMERA).addAll(findSystemCamera(classes))
     found.getValue(EXTERNAL_GALLERY).addAll(findExternalGallery(classes))
     found.getValue(INSTANT_GALLERY).addAll(findInstantGallery(classes))
+    found.getValue(INSTANT_HOLD).addAll(findInstantHold(classes))
     found.getValue(VIEW_ONCE_ANYWHERE).addAll(findViewOnceAnywhere(classes))
     found.getValue(SPECIAL_CONTACTS).addAll(findSpecialContacts(classes))
     found.getValue(MENU_BLUR).addAll(findMenuBlur(classes))
     found.getValue(GALLERY_TEMP_FILE).addAll(findGalleryTempFile(classes))
     found.getValue(GALLERY_TO_CHAT).addAll(findGalleryToChat(classes))
     found.getValue(PASTE_PHOTO).addAll(findPastePhoto(classes))
+    found.getValue(SEND_AUDIO).addAll(findSendAudio(classes))
     for ((hook, methods) in findCustomFont(classes)) found.getValue(hook).addAll(methods)
     found.getValue(REFRESH_RATE).addAll(findRefreshRate(classes))
     found.getValue(STORY_ROW_SIZE).addAll(findStoryRowSize(classes))
@@ -387,6 +391,7 @@ private fun resolveMessageGetterNames(classes: Iterable<ClassDef>) {
     messageSenderGetterName = ""
     messageContentTypeGetterName = ""
     messageContentSubtypeGetterName = ""
+    messagePlaceholderGetterName = ""
     messageRowInterface = ""
     var rawText = ""
     var rawId = ""
@@ -396,6 +401,7 @@ private fun resolveMessageGetterNames(classes: Iterable<ClassDef>) {
     var rawSender = ""
     var rawContentType = ""
     var rawContentSubtype = ""
+    var rawPlaceholder = ""
     var debugClass: ClassDef? = null
     for ((cls, m) in messageDebugStrings.sites(classes)) {
         // A class's first debug string is the only one read, and none once the text getter is named.
@@ -417,6 +423,7 @@ private fun resolveMessageGetterNames(classes: Iterable<ClassDef>) {
                     "sender_id=" -> if (lastRef.returnType == "J") { rawSender = lastRef.name; lastRef = null }
                     "message_content_type=" -> if (lastRef.returnType == "I") { rawContentType = lastRef.name; lastRef = null }
                     "message_content_subtype=" -> if (lastRef.returnType == "I") { rawContentSubtype = lastRef.name; lastRef = null }
+                    "is_placeholder=" -> if (lastRef.returnType == "Z") { rawPlaceholder = lastRef.name; lastRef = null }
                 }
             }
         }
@@ -446,6 +453,10 @@ private fun resolveMessageGetterNames(classes: Iterable<ClassDef>) {
             if (rawSender.isNotEmpty()) messageSenderGetterName = resolve(rawSender, "J")
             if (rawContentType.isNotEmpty()) messageContentTypeGetterName = resolve(rawContentType, "I")
             if (rawContentSubtype.isNotEmpty()) messageContentSubtypeGetterName = resolve(rawContentSubtype, "I")
+            // Used only when the wrapper really serves it: the unsent flag's hook calls it on every row with the flag set.
+            if (rawPlaceholder.isNotEmpty()) messagePlaceholderGetterName = resolve(rawPlaceholder, "Z").takeIf { name ->
+                wrapperCls.methods.any { it.name == name && it.returnType == "Z" && it.parameterTypes == listOf("I") }
+            }.orEmpty()
             // The debug writer reads each item, while encrypted chats' CQL rows serve the row interface the wrapper does.
             messageRowInterface = wrapperCls.interfaces.single().toString()
             break
@@ -1786,12 +1797,71 @@ internal fun MutableMethod.injectDeltaUnsent() {
     validateDeltaUnsent()
     val code = implementation!!.instructions.toList()
     val returnIndex = code.indexOfLast { it.opcode == Opcode.RETURN }
+    // An encrypted chat's row keeps its flag: its class's placeholder getter takes the hook instead
+    // (injectKeptUnsentPlaceholder), and calls this getter as it stands.
+    if (messagePlaceholderGetterName.isNotEmpty() && isCqlRowFlag()) return
+    if (messagePlaceholderGetterName.isNotEmpty()) {
+        // Only a set flag can change. The original answer is then known to be true, so v0 carries whether the row is
+        // Messenger's own "deleted a message" placeholder instead, which keeps its flag (Settings.suppressUnsentRow).
+        addInstructionsWithLabels(returnIndex, """
+            if-eqz v0, :hush_flag_answer
+            invoke-virtual {p0, p1}, $definingClass->$messagePlaceholderGetterName(I)Z
+            move-result v0
+            invoke-virtual {p0, p1}, $definingClass->$messageIdGetterName(I)Ljava/lang/String;
+            move-result-object p1
+            invoke-static {v0, p1}, $SETTINGS->suppressUnsentRow(ZLjava/lang/String;)Z
+            move-result v0
+        """.trimIndent(), ExternalLabel("hush_flag_answer", getInstruction(returnIndex)))
+        return
+    }
     addInstructions(returnIndex, """
         invoke-virtual {p0, p1}, $definingClass->$messageIdGetterName(I)Ljava/lang/String;
         move-result-object p1
         invoke-static {v0, p1}, $SETTINGS->suppressUnsent(ZLjava/lang/String;)Z
         move-result v0
     """.trimIndent())
+}
+
+/** Whether this unsent flag getter reads its row's CQL result set, as an encrypted chat's row class does. */
+internal fun MutableMethod.isCqlRowFlag(): Boolean = readsOneCqlColumn("getBoolean(II)Z", Opcode.MOVE_RESULT, Opcode.RETURN)
+
+/**
+ * The placeholder getter of the encrypted chat row class whose unsent flag getter is [flag]: the one the debug writer
+ * names is_placeholder ([messagePlaceholderGetterName]), reading one column the way the flag does. Checked before the
+ * first edit, so a changed row class stops the patch with Messenger untouched.
+ */
+internal fun MutableClass.keptUnsentPlaceholderGetter(flag: MutableMethod): MutableMethod {
+    val getter = methods.singleOrNull { it.name == messagePlaceholderGetterName && it.parameterTypes == listOf("I") && it.returnType == "Z" &&
+        !AccessFlags.STATIC.isSet(it.accessFlags) }
+        ?: throw PatchException("Messenger controls: $type has no $messagePlaceholderGetterName(I)Z beside its unsent flag ${flag.name}")
+    if (!getter.readsOneCqlColumn("getBoolean(II)Z", Opcode.MOVE_RESULT, Opcode.RETURN))
+        throw PatchException("Messenger controls: ${getter.hookId()} no longer reads one column into v0 the way ${flag.name} does")
+    if (methods.none { it.name == messageIdGetterName && it.parameterTypes == listOf("I") && it.returnType == "Ljava/lang/String;" })
+        throw PatchException("Messenger controls: $type has no $messageIdGetterName(I)Ljava/lang/String; for the placeholder hook")
+    return getter
+}
+
+/**
+ * Makes an encrypted chat row of a kept unsent message read as Messenger's own "deleted a message" placeholder. 588's
+ * encrypted group chats show an unsent message in its own row, not in a separate placeholder row as 1-1 chats do, and
+ * that row has nothing left to show but the words this control kept. Messenger draws a placeholder whose unsent flag is
+ * set in its small italic bubble, with the row's text (which labelKeptUnsentRow made "[unsent] " and the words), so both
+ * kinds of chat look the same. Only a row Messenger calls unsent and not already a placeholder asks Settings: the flag
+ * getter [unsentGetter] is read stock, and the answer stays in v0 for the stock return.
+ */
+internal fun MutableMethod.injectKeptUnsentPlaceholder(unsentGetter: String) {
+    val code = implementation!!.instructions.toList()
+    val returnIndex = code.indexOfLast { it.opcode == Opcode.RETURN }
+    addInstructionsWithLabels(returnIndex, """
+        if-nez v0, :hush_placeholder_answer
+        invoke-virtual {p0, p1}, $definingClass->$unsentGetter(I)Z
+        move-result v0
+        if-eqz v0, :hush_placeholder_answer
+        invoke-virtual {p0, p1}, $definingClass->$messageIdGetterName(I)Ljava/lang/String;
+        move-result-object v1
+        invoke-static {v1}, $SETTINGS->keptUnsentPlaceholder(Ljava/lang/String;)Z
+        move-result v0
+    """.trimIndent(), ExternalLabel("hush_placeholder_answer", getInstruction(returnIndex)))
 }
 
 /**

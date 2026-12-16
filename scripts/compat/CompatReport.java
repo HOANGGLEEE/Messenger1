@@ -89,6 +89,12 @@ public class CompatReport {
     // Controls whose hook count follows how Redex inlined one flag read, so it differs between releases and between
     // builds of one release: 586's family B (347215273, 275 and 277) reads the emoji drawer once and the font three times, and 587 reads the chat preview flag in three methods
     static final Set<String> RELEASE_HOOK_COUNTS = Set.of("chat_preview", "emoji_drawer", "font_roboto", "inbox_search_bar", "pinned_chats");
+    // Controls added when only some builds' APKs were at hand, and the recorded builds that don't list them yet. Their
+    // patches leave those builds as they are; --record-control with a build's stock APK records the control there too.
+    // ControlProfileTest holds the Kotlin profiles to the same list.
+    static final Map<String, Set<String>> LATER_CONTROLS = Map.of(
+        "send_audio", Set.of("347617497", "347617513", "347617566", "347617583"),
+        "instant_hold", Set.of("347617497", "347617513", "347617566", "347617583"));
 
     // Material You theme finds its targets by shape when it patches (MaterialYouPatch.kt), so no profile records them
     static final String DARK_SCHEME = "Lcom/facebook/mig/scheme/schemes/DarkColorScheme;";
@@ -235,7 +241,8 @@ public class CompatReport {
         PATCHES.put("Open your gallery app", List.of("external_gallery", "gallery_temp_file"));
         PATCHES.put("Put gallery picks in the chat", List.of("gallery_to_chat"));
         PATCHES.put("Paste a photo into the chat", List.of("paste_photo"));
-        PATCHES.put("Send Instants from your gallery", List.of("instant_gallery"));
+        PATCHES.put("Send audio files as voice messages", List.of("send_audio"));
+        PATCHES.put("Send Instants from your gallery", List.of("instant_gallery", "instant_hold"));
         PATCHES.put("Offer View once in every chat", List.of("view_once_anywhere"));
         PATCHES.put("Special contacts", List.of("special_contacts", "hidden_chat_list", "hidden_chat_row", "hidden_chat_tap"));
         PATCHES.put("Scheduled messages", List.of("hidden_chat_list", "hidden_chat_row", "hidden_chat_tap"));
@@ -513,7 +520,12 @@ public class CompatReport {
         Profile shape = sameRelease != null ? sameRelease : recorded.isEmpty() ? null : recorded.iterator().next();
         for (var key : CONTROL_KEYS) {
             int count = found.hooks.getOrDefault(key, Set.of()).size();
-            int expected = shape == null ? Math.max(count, 1) : shape.hooks.getOrDefault(key, Set.of()).size();
+            var later = LATER_CONTROLS.getOrDefault(key, Set.of());
+            if (count == 0 && later.contains(found.code)) continue;
+            // A build that doesn't list a later control yet can't give its count; another build of its release can.
+            Profile keyShape = shape == null || !later.contains(shape.code) ? shape : recorded.stream()
+                .filter(p -> p.version.equals(shape.version) && !later.contains(p.code)).findFirst().orElse(null);
+            int expected = keyShape == null ? Math.max(count, 1) : keyShape.hooks.getOrDefault(key, Set.of()).size();
             if (RELEASE_HOOK_COUNTS.contains(key) && count >= 1) continue;
             if (count != expected) problems.add(new Problem(key, Set.of(key), "expected " + expected + " hooks, found " + count));
         }

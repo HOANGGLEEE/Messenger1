@@ -86,6 +86,12 @@ public final class MessageLog {
     static final int MAX_TEXT_CHARS = 8_000;
     static final int MAX_THREAD_CHARS = 256;
     static final int MAX_ID_CHARS = 256;
+    /** The most pictures one entry keeps: an album's, or photos sent together and shown as one. */
+    static final int MAX_PICTURES = 10;
+    /** A file's name in {@link MessageLogMedia} is 64 characters, and an entry's names are written with a comma between. */
+    static final int MAX_MEDIA_CHARS = MAX_PICTURES * 65;
+    /** What goes between an entry's pictures' names. Never in a name, which is a digest. */
+    static final String MEDIA_SEPARATOR = ",";
     static final int MAX_PLAIN_BYTES = 4 * 1024 * 1024;
     /** Names picked for chats, by thread, in a sealed file of their own. */
     static final String NAMES = "hush_message_log_names.bin";
@@ -163,7 +169,11 @@ public final class MessageLog {
          * notification said about it, empty when none did.
          */
         public final boolean attachment;
-        /** The kept picture's or clip's name in {@link MessageLogMedia}, empty when nothing was kept. */
+        /**
+         * The kept picture's or clip's name in {@link MessageLogMedia}, empty when nothing was kept. A message that
+         * carried several photos, an album, keeps each, their names joined by {@link #MEDIA_SEPARATOR}; read them with
+         * {@link #mediaNames}.
+         */
         final String media;
         /**
          * What that file is: empty for a picture, {@link MessageLogAttachment#AUDIO} for a voice clip,
@@ -207,6 +217,25 @@ public final class MessageLog {
             this.media = media == null ? "" : media;
             this.mediaType = mediaType == null ? "" : mediaType;
             this.link = link == null ? "" : link;
+        }
+
+        /** Each kept file's name in {@link MessageLogMedia}, first kept first. Empty when nothing was kept. */
+        List<String> mediaNames() {
+            List<String> names = new ArrayList<>();
+            if (media.isEmpty()) return names;
+            for (String name : media.split(MEDIA_SEPARATOR, -1)) if (!name.isEmpty() && !names.contains(name)) names.add(name);
+            return names;
+        }
+
+        /**
+         * The same message with one more of its photos, [name], kept after the first. Itself when it already has it, has
+         * {@link #MAX_PICTURES} of them, or holds a clip or video rather than pictures.
+         */
+        Entry withAnotherPicture(String name) {
+            if (media.isEmpty()) return withMedia(name, MessageLogAttachment.PHOTO);
+            List<String> names = mediaNames();
+            if (!mediaType.isEmpty() || names.contains(name) || names.size() >= MAX_PICTURES) return this;
+            return withMedia(media + MEDIA_SEPARATOR + name, mediaType);
         }
 
         Entry markedUnsent() {
@@ -279,6 +308,11 @@ public final class MessageLog {
         if (queueShared(text, thread, id, link)) drainSoon.run();
         if (found != null && id != null && !id.isEmpty()) {
             MessageLogAttachment.keep(clip(thread == null ? "" : thread, MAX_THREAD_CHARS), clip(id, MAX_ID_CHARS), found);
+            // An entry with words of its own ("Sent a photo") takes an encrypted chat's media only from Messenger's lookup,
+            // so it waits for that as well.
+            if (text != null && found.kind == null) {
+                MessageLogAttachment.waitFor(clip(thread == null ? "" : thread, MAX_THREAD_CHARS), clip(id, MAX_ID_CHARS));
+            }
         } else if (id != null && !id.isEmpty()) {
             // An encrypted chat's message from the open sync carries no media, and Messenger's lookup may find some.
             MessageLogAttachment.waitFor(clip(thread == null ? "" : thread, MAX_THREAD_CHARS), clip(id, MAX_ID_CHARS));
@@ -505,6 +539,8 @@ public final class MessageLog {
         }
         if (found < 0) return null;
         if (entries.get(found).unsent) return false;
+        // The chat's row may have no words of its own to show as unsent, as a photo's doesn't.
+        Settings.keepLoggedWords(id, entries.get(found).text);
         entries.set(found, entries.get(found).markedUnsent());
         return true;
     }
@@ -526,12 +562,24 @@ public final class MessageLog {
         return attach(thread, id, name, kind, true);
     }
 
+    /**
+     * {@link #attachNow} for one more of an album's photos, kept under [name] after its first. The message's entry takes
+     * it beside the picture it has, or as its first when the first couldn't be kept.
+     */
+    static boolean attachAnotherPicture(String thread, String id, String name) {
+        return attach(thread, id, name, MessageLogAttachment.PHOTO, false, true);
+    }
+
     private static boolean attach(String thread, String id, String name, String kind, boolean lookedUp) {
+        return attach(thread, id, name, kind, lookedUp, false);
+    }
+
+    private static boolean attach(String thread, String id, String name, String kind, boolean lookedUp, boolean another) {
         if (thread == null || id == null || id.isEmpty() || name == null || name.isEmpty()) return false;
         synchronized (LOCK) {
             synchronized (PENDING) {
                 List<Entry> queued = new ArrayList<>(PENDING);
-                if (attachIn(queued, thread, id, name, kind, lookedUp)) {
+                if (attachIn(queued, thread, id, name, kind, lookedUp, another)) {
                     PENDING.clear();
                     PENDING.addAll(queued);
                     return true;
@@ -541,7 +589,7 @@ public final class MessageLog {
             if (context == null) return false;
             try {
                 List<Entry> entries = load(context);
-                if (!attachIn(entries, thread, id, name, kind, lookedUp)) return false;
+                if (!attachIn(entries, thread, id, name, kind, lookedUp, another)) return false;
                 save(context, entries);
                 Settings.activeAt.put(KEY, System.currentTimeMillis());
                 return true;
@@ -557,10 +605,19 @@ public final class MessageLog {
      * that already has a picture from its notification keeps it, and the file just sealed goes with the next write. A
      * [lookedUp] file also takes an entry with words only, which becomes an attachment.
      */
-    private static boolean attachIn(List<Entry> entries, String thread, String id, String name, String kind, boolean lookedUp) {
+    private static boolean attachIn(List<Entry> entries, String thread, String id, String name, String kind, boolean lookedUp,
+                                    boolean another) {
         for (int i = entries.size() - 1; i >= 0; i--) {
             Entry entry = entries.get(i);
             if (!id.equals(entry.id) || !thread.equals(entry.thread)) continue;
+            if (another) {
+                // An album's further photo goes beside the pictures the entry has. One it already has changes nothing.
+                if (!entry.attachment) return false;
+                Entry more = entry.withAnotherPicture(name);
+                if (more == entry) return false;
+                entries.set(i, more);
+                return true;
+            }
             if ((!entry.attachment && !lookedUp) || !entry.media.isEmpty()) return false;
             entries.set(i, entry.attachment ? entry.withMedia(name, kind) : entry.asAttachment(name, kind));
             return true;
@@ -1152,7 +1209,7 @@ public final class MessageLog {
                 parts.length > 5 ? clip(unescape(parts[5]), MAX_ID_CHARS) : "",
                 parts.length > 6 && "1".equals(parts[6]),
                 parts.length > 7 && !parts[7].isEmpty(),
-                parts.length > 7 && !NO_PICTURE.equals(parts[7]) ? clip(unescape(parts[7]), MAX_ID_CHARS) : "",
+                parts.length > 7 && !NO_PICTURE.equals(parts[7]) ? clip(unescape(parts[7]), MAX_MEDIA_CHARS) : "",
                 parts.length > 8 ? kind(parts[8]) : ""));
         }
         return entries;

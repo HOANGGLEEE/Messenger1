@@ -14,6 +14,8 @@ import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.view.ViewConfiguration;
 import android.widget.Toast;
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,15 +29,23 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Sends a photo from the gallery as an Instant (#161). Messenger hands each press of the Instants shutter to one
- * callback with the camera's result, and the callback reads the photo out of it, squares it and sends it. With the
- * switch on, the patch asks [capture] first. It holds the press and opens the gallery, and once a photo is picked it runs
- * the callback again, where [frame] hands the pick over in place of the camera's photo. A back-out runs it with a
- * failing read, which is Messenger's own drop of a capture it couldn't use, so nothing is sent and the shutter is free.
+ * callback with the camera's result, and the callback reads the photo out of it, squares it and sends it. Every shutter
+ * Instants has (the audience dial's and the one in the middle of the screen) goes through one controller, which hears
+ * when a finger goes down on it ([pressDown]) and comes up ([pressUp]), and takes the photo with its trigger ([shutter]
+ * asks first). A tap goes on as Messenger's own photo. A press still down a long press later takes its photo right then
+ * and marks the capture as held, and Messenger's own photo when it's let go is skipped. With the switch on, the patch
+ * asks [capture] first. A held capture is kept back and the gallery opens, and once a photo is picked the callback runs
+ * again, where [frame] hands the pick over in place of the camera's photo. A back-out runs it with a failing read, which
+ * is Messenger's own drop of a capture it couldn't use, so nothing is sent and the shutter is free.
  */
 public final class InstantGallery {
     static final String KEY = "instant_gallery";
     /** The longest side a pick is decoded to, and the most a fitted pick is ever given. */
     static final int MAX_EDGE = 2048;
+    /** How long after a held press takes its photo the capture still counts as held, in milliseconds. */
+    static final long PRESS_WINDOW = 5000;
+    /** How long after a held press is let go Messenger's own photo for it may still come and be skipped. */
+    static final long RELEASE_WINDOW = 1000;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     /** One held press of the shutter: the callback, the camera's result, and the callback's name in this build. */
@@ -50,6 +60,18 @@ public final class InstantGallery {
         }
     }
 
+    /** When a held press took its photo, in uptime, or -1 when the last photo wasn't one. */
+    private static long heldAt = -1;
+    /** Touch presses of the shutter, counted, so a press's long-press check knows its own press. */
+    private static int press;
+    /** Whether the counted press is still down. */
+    private static boolean down;
+    /** When the last press was let go, in uptime. */
+    private static long upAt;
+    /** The press that took its photo while held, whose own photo on release is skipped, or -1. */
+    private static int fired = -1;
+    /** A held press's own call of the trigger is running, so the trigger's check lets it through. */
+    private static boolean triggering;
     /** The press waiting on the gallery. */
     private static Press held;
     /** A decoded pick waiting for the callback's first photo read. */
@@ -77,6 +99,10 @@ public final class InstantGallery {
     }
 
     static synchronized void resetForTests() {
+        heldAt = -1;
+        down = triggering = false;
+        upAt = 0;
+        fired = -1;
         held = null;
         if (pending != null) pending.recycle();
         pending = null;
@@ -88,20 +114,130 @@ public final class InstantGallery {
     static synchronized boolean picked() { return pending != null; }
 
     /**
+     * A finger went down on the shutter: [source] is the press's source, a touch or the volume key, and [trigger] the
+     * name of the controller's no-argument method that takes the photo. A touch still down a long press later takes its
+     * photo then, as a held one.
+     */
+    public static void pressDown(Object shutter, Object source, String trigger) {
+        try {
+            if (!touch(source)) return;
+            int id;
+            synchronized (InstantGallery.class) {
+                id = ++press;
+                down = true;
+                fired = -1;
+                heldAt = -1;
+            }
+            if (shutter == null || trigger == null || !Settings.wouldUse(KEY)) return;
+            MAIN.postDelayed(() -> held(shutter, trigger, id), ViewConfiguration.getLongPressTimeout());
+        } catch (RuntimeException error) {
+            Settings.hookFailedPrivately(KEY, "Couldn't time the shutter press", error);
+        }
+    }
+
+    /** The finger came up off the shutter, or Messenger let go of the press. */
+    public static void pressUp(Object source) {
+        try {
+            if (!touch(source)) return;
+            synchronized (InstantGallery.class) {
+                if (!down) return;
+                down = false;
+                upAt = SystemClock.uptimeMillis();
+            }
+        } catch (RuntimeException error) {
+            Settings.hookFailedPrivately(KEY, "Couldn't time the shutter press", error);
+        }
+    }
+
+    /**
+     * Asked at the top of the controller's trigger. True skips it: the photo Messenger takes as a held press ends, since
+     * that press took its photo while still down.
+     */
+    public static boolean shutter() {
+        synchronized (InstantGallery.class) {
+            if (triggering || fired < 0 || fired != press) return false;
+            fired = -1;
+            return down || SystemClock.uptimeMillis() - upAt <= RELEASE_WINDOW;
+        }
+    }
+
+    /** A long press after [id] went down: if it's still down, its photo is taken now, as a held one. */
+    static void held(Object shutter, String trigger, int id) {
+        try {
+            synchronized (InstantGallery.class) {
+                if (id != press || !down || fired >= 0) return;
+            }
+            if (!Settings.wouldUse(KEY)) return;
+            Method take = triggerMethod(shutter.getClass(), trigger);
+            if (take == null) throw new IllegalStateException("the shutter's trigger is gone");
+            take.setAccessible(true);
+            synchronized (InstantGallery.class) {
+                fired = id;
+                heldAt = SystemClock.uptimeMillis();
+                triggering = true;
+            }
+            try {
+                take.invoke(shutter);
+            } finally {
+                synchronized (InstantGallery.class) { triggering = false; }
+            }
+        } catch (InvocationTargetException failed) {
+            forget();
+            Settings.hookFailedPrivately(KEY, "Couldn't take the held photo", failed.getCause() != null ? failed.getCause() : failed);
+        } catch (ReflectiveOperationException | RuntimeException failed) {
+            forget();
+            Settings.hookFailedPrivately(KEY, "Couldn't take the held photo", failed);
+        }
+    }
+
+    private static synchronized void forget() {
+        fired = -1;
+        heldAt = -1;
+    }
+
+    /** Whether a press source is a touch of the shutter rather than the volume key. */
+    static boolean touch(Object source) {
+        return source instanceof Enum && "TOUCH".equals(((Enum<?>) source).name());
+    }
+
+    /** The no-argument instance method [name] on [type] or a superclass that returns nothing. */
+    static Method triggerMethod(Class<?> type, String name) {
+        for (Class<?> at = type; at != null; at = at.getSuperclass()) {
+            for (Method method : at.getDeclaredMethods()) {
+                if (method.getName().equals(name) && method.getParameterTypes().length == 0 && method.getReturnType() == void.class &&
+                    !Modifier.isStatic(method.getModifiers())) return method;
+            }
+        }
+        return null;
+    }
+
+    /** Whether the capture now is a held press's, taken just now. Asked once per capture, under the class lock. */
+    private static boolean takeHold() {
+        long at = heldAt;
+        heldAt = -1;
+        long since = SystemClock.uptimeMillis() - at;
+        return at >= 0 && since >= 0 && since <= PRESS_WINDOW;
+    }
+
+    /**
      * Asked at the top of the shutter's callback. 1 holds the press for the gallery, 0 lets the callback run as it is.
-     * A press that finds a pick still waiting goes out with that pick.
+     * Only a held press opens the gallery; a tap takes the camera's photo. A press that finds a pick still waiting goes
+     * out with that pick.
      */
     public static int capture(Object callback, Object frame, String name) {
         try {
             Thread current = Thread.currentThread();
             Press abandoned;
+            boolean hold;
             synchronized (InstantGallery.class) {
                 if (current == replaying || current == cancelling) return 0;
-                if (!Settings.enabled(KEY)) {
+                hold = takeHold();
+                if (!Settings.wouldUse(KEY)) {
                     drop();
                     return 0;
                 }
                 if (pending != null) {
+                    Settings.enabled(KEY);
                     armed = current;
                     return 0;
                 }
@@ -110,6 +246,8 @@ public final class InstantGallery {
             }
             // A press the gallery never answered (the pick screen was killed) gets dropped on the worker, so its slot frees up.
             if (abandoned != null) work.execute(() -> cancel(abandoned));
+            if (!hold) return 0;
+            Settings.enabled(KEY);
             Context context = Settings.appContext;
             Intent screen = context == null ? null : screenIntent(context);
             if (screen == null) {

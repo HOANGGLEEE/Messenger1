@@ -160,6 +160,11 @@ final class MessageLogAttachment {
          * words only ("Sent a photo"), so its entry isn't an attachment yet and becomes one when the file is kept.
          */
         final boolean lookedUp;
+        /**
+         * The message's other photos, after this one, when it carried several: an album. Each is a photo at a server
+         * address, kept after the first under a name of its own ({@link #name(String, String, String, int)}).
+         */
+        final Found[] more;
 
         Found(String address, String kind) {
             this(new String[] {address}, kind);
@@ -170,9 +175,19 @@ final class MessageLogAttachment {
         }
 
         Found(String[] addresses, String kind, boolean lookedUp) {
+            this(addresses, kind, lookedUp, new Found[0]);
+        }
+
+        private Found(String[] addresses, String kind, boolean lookedUp, Found[] more) {
             this.addresses = addresses;
             this.kind = kind;
             this.lookedUp = lookedUp;
+            this.more = more;
+        }
+
+        /** The same media with [more] of the message's photos after it. */
+        Found withMore(List<Found> more) {
+            return new Found(addresses, kind, lookedUp, more.toArray(new Found[0]));
         }
 
         /** The one address, for a kind that only ever has one. */
@@ -187,20 +202,35 @@ final class MessageLogAttachment {
      */
     static Found found(Object message) {
         if (message == null || !(kept(AUDIO) || kept(PHOTO) || kept(VIDEO))) return null;
+        Found first = null;
+        List<Found> more = new ArrayList<>();
         try {
             for (Field field : fields(message.getClass())) {
                 Object attachments = field.get(message);
                 if (!(attachments instanceof List)) continue;
                 for (Object attachment : (List<?>) attachments) {
                     Found found = foundOn(attachment);
-                    if (found != null) return found;
+                    if (found == null) continue;
+                    // A clip, a video or an encrypted chat's media is the one thing its message carries.
+                    if (first == null && !PHOTO.equals(found.kind)) return found;
+                    if (first == null) first = found;
+                    else if (PHOTO.equals(found.kind) && more.size() < MessageLog.MAX_PICTURES - 1 && !sameAs(found, first, more)) more.add(found);
                 }
             }
         } catch (Throwable unreadable) {
-            // The message is still logged, without its media.
+            // The message is still logged, with what was found before the failure.
             Settings.hookFailedPrivately(MessageLog.KEY, "Can't read a message's media address", unreadable);
         }
-        return null;
+        if (first == null || more.isEmpty()) return first;
+        // An album: each of its photos is kept, after the first.
+        return first.withMore(more);
+    }
+
+    /** Whether [found] is at the address of [first] or one of [more], the same photo listed twice. */
+    private static boolean sameAs(Found found, Found first, List<Found> more) {
+        if (found.address().equals(first.address())) return true;
+        for (Found other : more) if (found.address().equals(other.address())) return true;
+        return false;
     }
 
     /**
@@ -550,17 +580,37 @@ final class MessageLogAttachment {
         return best;
     }
 
-    /** An address Messenger's attachment lookup built, with every text and time on the row it built it from. */
+    /**
+     * An address Messenger's attachment lookup built, with every text and time on the row it built it from, and what
+     * names its media ({@link #mediaKey}).
+     */
     private static final class Looked {
         final java.util.Set<String> words;
         final long[] times;
         final Found found;
+        final String key;
 
-        Looked(java.util.Set<String> words, long[] times, Found found) {
+        Looked(java.util.Set<String> words, long[] times, Found found, String key) {
             this.words = words;
             this.times = times;
             this.found = found;
+            this.key = key;
         }
+    }
+
+    /**
+     * What names one attachment's media, whichever lookup built its [address]: the address without its query, written
+     * the content:// way. Messenger can hand one row over again with other texts on it, but its address still names the
+     * same preview and file.
+     */
+    static String mediaKey(String address) {
+        String readable = address.startsWith(MSYS) ? CONTENT + address.substring(MSYS.length()) : address;
+        int end = readable.length();
+        int query = readable.indexOf('?');
+        if (query >= 0) end = query;
+        int fragment = readable.indexOf('#');
+        if (fragment >= 0 && fragment < end) end = fragment;
+        return readable.substring(0, end);
     }
 
     /** Looked-up addresses whose message isn't logged yet, oldest first, at most {@link #MAX_HELD}. Also guards WAITING. */
@@ -584,6 +634,29 @@ final class MessageLogAttachment {
                 return size() > MAX_HELD;
             }
         });
+    /**
+     * The message each looked-up photo went with, its chat and id, by {@link #mediaKey}. Photos sent together reach the
+     * phone as messages a moment apart with times a second apart, and Messenger hands the first one's row over again
+     * with a text changed. That row goes back to the message it went with, so it can't take the next photo's place. It
+     * only ever says whose a photo is: no photo is left out because it came up before.
+     */
+    private static final Map<String, String[]> WENT_WITH = new LinkedHashMap<String, String[]>() {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, String[]> eldest) {
+            return size() > MAX_HELD;
+        }
+    };
+
+    /** Whether the looked-up media named [key] went with a message other than [id] in [thread]. Called under LOOKED. */
+    private static boolean wentWithAnother(String key, String thread, String id) {
+        String[] message = WENT_WITH.get(key);
+        return message != null && !(message[0].equals(thread) && message[1].equals(id));
+    }
+
+    /** Whether message [id] in [thread] already has looked-up media of its own. Called under LOOKED. */
+    private static boolean hasLookedUp(String thread, String id) {
+        for (String[] message : WENT_WITH.values()) if (message[0].equals(thread) && message[1].equals(id)) return true;
+        return false;
+    }
 
     /**
      * The times on message [id], logged just now with nothing the log can keep. A lookup that comes before or after it
@@ -649,6 +722,7 @@ final class MessageLogAttachment {
         if (words.isEmpty()) return;
         long[] times = timesOf(row);
         Found found = new Found(addresses, null, true);
+        String key = mediaKey(at);
         String thread = null;
         String id = null;
         long apart = NO_GAP;
@@ -656,11 +730,18 @@ final class MessageLogAttachment {
         synchronized (LOOKED) {
             // Messenger looks a row up again each time it draws its notification, and the first time already paired it.
             if (PAIRED.contains(words)) return;
-            for (String word : words) {
-                thread = WAITING.remove(word);
-                if (thread != null) {
-                    id = word;
-                    break;
+            String[] before = WENT_WITH.get(key);
+            if (before != null) {
+                // The same media with the row's texts changed: its own message's again, in case the first try missed it.
+                thread = before[0];
+                id = before[1];
+            } else {
+                for (String word : words) {
+                    thread = WAITING.remove(word);
+                    if (thread != null) {
+                        id = word;
+                        break;
+                    }
                 }
             }
             if (id == null) {
@@ -682,10 +763,11 @@ final class MessageLogAttachment {
             if (id == null) {
                 LOOKED.removeIf(held -> held.words.equals(words));
                 if (LOOKED.size() >= MAX_HELD) LOOKED.removeFirst();
-                LOOKED.addLast(new Looked(words, times, found));
+                LOOKED.addLast(new Looked(words, times, found, key));
             } else {
                 TIMES.remove(id);
                 PAIRED.add(words);
+                WENT_WITH.put(key, new String[] {thread, id});
             }
         }
         if (id == null) {
@@ -719,6 +801,7 @@ final class MessageLogAttachment {
                 Looked near = null;
                 long nearest = NO_GAP;
                 for (Looked held : LOOKED) {
+                    if (wentWithAnother(held.key, thread, id)) continue;
                     long distance = gap(TIMES.get(id), held.times);
                     // Newest first among equals, the way takeLookedUp reads them.
                     if (distance <= nearest) {
@@ -735,9 +818,12 @@ final class MessageLogAttachment {
             }
             if (found == null) {
                 WAITING.remove(id);
-                WAITING.put(id, thread);
+                // The second copy of a message that has its media waits for nothing, so it can't take the next one's.
+                if (hasLookedUp(thread, id)) TIMES.remove(id);
+                else WAITING.put(id, thread);
             } else {
                 TIMES.remove(id);
+                WENT_WITH.put(mediaKey(found.addresses[found.addresses.length - 1]), new String[] {thread, id});
             }
         }
         if (found == null) return;
@@ -785,6 +871,7 @@ final class MessageLogAttachment {
             WAITING.clear();
             TIMES.clear();
             PAIRED.clear();
+            WENT_WITH.clear();
         }
     }
 
@@ -882,8 +969,40 @@ final class MessageLogAttachment {
         if (thread == null || id == null || id.isEmpty() || found == null) return;
         try {
             fetchOn.execute(() -> keepNow(thread, id, found));
+            // An album's other photos come after its first, in order, on the same thread.
+            for (int i = 0; i < found.more.length; i++) {
+                Found photo = found.more[i];
+                int part = i + 1;
+                fetchOn.execute(() -> keepAnotherPicture(thread, id, photo, part));
+            }
         } catch (RuntimeException rejected) {
             Settings.hookFailedPrivately(MessageLog.KEY, "Can't set up a message's download", rejected);
+        }
+    }
+
+    /**
+     * Fetches the photo at [found], the [part]th of an album after its first, and seals it beside the others its
+     * message's entry keeps. Returns the name it's kept under, or "" when it couldn't be kept.
+     */
+    static String keepAnotherPicture(String thread, String id, Found found, int part) {
+        Context context = Settings.appContext;
+        if (context == null || found == null || !kept(PHOTO)) return "";
+        try {
+            String name = name(thread, id, PHOTO, part);
+            File kept = MessageLogMedia.file(context, name);
+            // The second notification for one message hands its album over again.
+            if (kept == null || !kept.isFile()) {
+                byte[] media = fetch(found);
+                if (media == null || media.length == 0 || media.length > max(PHOTO)) return "";
+                File dir = new File(context.getFilesDir(), MessageLogMedia.DIR);
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("can't make " + MessageLogMedia.DIR);
+                MessageLog.sealInto(dir, name, media);
+            }
+            MessageLog.attachAnotherPicture(thread, id, name);
+            return name;
+        } catch (Throwable failure) {
+            Settings.hookFailedPrivately(MessageLog.KEY, "Can't keep an album's photo in the log", failure);
+            return "";
         }
     }
 
@@ -1016,6 +1135,12 @@ final class MessageLogAttachment {
     static String name(String thread, String id, String kind) {
         String of = thread + '\u0000' + id;
         return MessageLog.digest(kind.isEmpty() ? of : of + '\u0000' + kind);
+    }
+
+    /** The name the [part]th of an album's photos after its first is kept under. The first, part 0, has the plain one. */
+    static String name(String thread, String id, String kind, int part) {
+        if (part == 0) return name(thread, id, kind);
+        return MessageLog.digest(thread + '\u0000' + id + '\u0000' + kind + '\u0000' + part);
     }
 
     /** The largest a [kind] of media can be and still be kept. */

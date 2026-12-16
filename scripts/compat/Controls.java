@@ -181,7 +181,9 @@ final class Controls {
         found.get("gallery_temp_file").addAll(galleryTempFileHooks(classes));
         found.get("gallery_to_chat").addAll(galleryToChatHooks(classes));
         found.get("paste_photo").addAll(pastePhotoHooks(classes));
+        found.get("send_audio").addAll(sendAudio(classes));
         found.get("instant_gallery").addAll(instantGallery(classes));
+        found.get("instant_hold").addAll(instantHold(classes));
         found.get("view_once_anywhere").addAll(viewOnceAnywhere(classes));
         found.get("special_contacts").addAll(specialContacts(classes));
         found.get("menu_blur").addAll(menuBlur(classes));

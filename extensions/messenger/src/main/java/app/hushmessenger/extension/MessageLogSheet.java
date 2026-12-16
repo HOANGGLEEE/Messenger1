@@ -71,6 +71,10 @@ final class MessageLogSheet {
     private Dialog messageLogDialog;
     /** The video playing over the log, in its own dialog, or null when none is. */
     private Dialog messageLogVideoDialog;
+    /** The photo opened over the log, in its own dialog, or null when none is. */
+    private Dialog messageLogPhotoDialog;
+    /** The photo a file picker is open to save, before Android 10, or null when none is. */
+    private String messageLogSavingPhoto;
     private LinearLayout messageLogList;
     private ScrollView messageLogScroll;
     /** Builds the log's next page of cards, while one is left. */
@@ -120,6 +124,7 @@ final class MessageLogSheet {
     void restoreState(Bundle state) {
         messageLogClearFailed = state.getBoolean("message_log_clear_failed");
         messageLogSaving = state.getInt("message_log_saving");
+        messageLogSavingPhoto = state.getString("message_log_saving_photo");
         messageLogQuery = state.getString("message_log_query", "");
         messageLogThread = state.getString("message_log_thread");
         messageLogUnsentOnly = state.getBoolean("message_log_unsent");
@@ -132,6 +137,7 @@ final class MessageLogSheet {
         state.putBoolean("message_log_clear_failed", messageLogClearFailed);
         // A picker's result can land on a new page, and it saves what this page was showing.
         state.putInt("message_log_saving", messageLogSaving);
+        state.putString("message_log_saving_photo", messageLogSavingPhoto);
         state.putString("message_log_query", messageLogQuery);
         state.putString("message_log_thread", messageLogThread);
         state.putBoolean("message_log_unsent", messageLogUnsentOnly);
@@ -160,6 +166,7 @@ final class MessageLogSheet {
 
     void destroy() {
         if (messageLogVideoDialog != null) messageLogVideoDialog.dismiss();
+        if (messageLogPhotoDialog != null) messageLogPhotoDialog.dismiss();
         if (messageLogDialog != null) messageLogDialog.dismiss();
         if (messageLogClearJob != null && messageLogClearJob.owner.get() == this) messageLogClearJob.owner.clear();
     }
@@ -247,6 +254,7 @@ final class MessageLogSheet {
         dialog.setOnDismissListener(dismissed -> {
             showInRecents();
             if (messageLogVideoDialog != null) messageLogVideoDialog.dismiss();
+            if (messageLogPhotoDialog != null) messageLogPhotoDialog.dismiss();
             MessageLogClip.stop();
             if (messageLogDialog == dismissed) {
                 forgetMessageLogFaces();
@@ -583,7 +591,7 @@ final class MessageLogSheet {
         } else if (messageLogByChat && messageLogThread == null) {
             showMessageLogPage(results, generation, MessageLogSearch.chats(found, index.names()), 0, this::messageLogChat);
         } else {
-            showMessageLogPage(results, generation, found, 0, this::messageLogEntry);
+            showMessageLogPage(results, generation, MessageLogSearch.together(found), 0, this::messageLogEntry);
         }
     }
 
@@ -712,9 +720,12 @@ final class MessageLogSheet {
 
     /**
      * One message as Messenger shows it: who sent it and when over a grey bubble, with their face beside it at its foot.
-     * A one-to-one chat's face is the other person's, a group's is its sender's.
+     * A one-to-one chat's face is the other person's, a group's is its sender's. Photos sent together come as [together],
+     * newest first ({@link MessageLogSearch#together}), and share the card: the newest one's name, time and words, with
+     * every picture under them.
      */
-    private View messageLogEntry(MessageLog.Entry entry) {
+    private View messageLogEntry(List<MessageLog.Entry> together) {
+        MessageLog.Entry entry = together.get(0);
         SettingsUi ui = ui();
         MessageLogLook look = look();
         SettingsText text = page.text;
@@ -772,36 +783,92 @@ final class MessageLogSheet {
             if (!entry.media.isEmpty()) messageLogClipRow(bubbles, entry.media);
         } else if (MessageLogAttachment.VIDEO.equals(entry.mediaType)) {
             if (!entry.media.isEmpty()) messageLogVideoRow(bubbles, entry.media);
-        } else if (!entry.media.isEmpty()) {
-            ImageView picture = new ImageView(page);
-            picture.setTag("message_log_photo");
-            picture.setContentDescription(text.get("message_log_photo"));
-            picture.setAdjustViewBounds(true);
-            picture.setScaleType(ImageView.ScaleType.FIT_START);
-            picture.setMaxHeight(ui.dp(280));
-            picture.setVisibility(View.GONE);
-            // Rounded like the bubble above it.
-            int corner = ui.dp(18);
-            picture.setOutlineProvider(new ViewOutlineProvider() {
-                @Override public void getOutline(View view, Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), corner);
-                }
-            });
-            picture.setClipToOutline(true);
-            LinearLayout.LayoutParams pictureParams = new LinearLayout.LayoutParams(-2, -2);
-            pictureParams.topMargin = ui.dp(4);
-            bubbles.addView(picture, pictureParams);
-            TextView missing = ui.text(text.get("message_log_photo_missing"), 13, look.muted, false);
-            missing.setTag("message_log_photo_missing");
-            missing.setVisibility(View.GONE);
-            ui.add(bubbles, missing, 4);
-            showMessageLogPicture(picture, missing, entry.media);
+        } else {
+            List<String> pictures = new ArrayList<>();
+            for (MessageLog.Entry each : together) for (String name : each.mediaNames()) if (!pictures.contains(name)) pictures.add(name);
+            if (pictures.size() == 1) messageLogPicture(bubbles, pictures.get(0));
+            else if (pictures.size() > 1) messageLogPictures(bubbles, pictures);
         }
         ui.add(card, row, 2);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = ui.dp(12);
         card.setLayoutParams(params);
         return card;
+    }
+
+    /** A message's one picture under its bubble, as wide as it fits and rounded like the bubble. */
+    private void messageLogPicture(LinearLayout bubbles, String name) {
+        SettingsUi ui = ui();
+        SettingsText text = page.text;
+        ImageView picture = messageLogPictureView(18);
+        picture.setAdjustViewBounds(true);
+        picture.setScaleType(ImageView.ScaleType.FIT_START);
+        picture.setMaxHeight(ui.dp(280));
+        picture.setVisibility(View.GONE);
+        LinearLayout.LayoutParams pictureParams = new LinearLayout.LayoutParams(-2, -2);
+        pictureParams.topMargin = ui.dp(4);
+        bubbles.addView(picture, pictureParams);
+        TextView missing = ui.text(text.get("message_log_photo_missing"), 13, look().muted, false);
+        missing.setTag("message_log_photo_missing");
+        missing.setVisibility(View.GONE);
+        ui.add(bubbles, missing, 4);
+        showMessageLogPicture(picture, missing, name, page.getResources().getDisplayMetrics().widthPixels);
+        picture.setOnClickListener(clicked -> showMessageLogPhoto(name));
+    }
+
+    /**
+     * Several pictures under one bubble, two to a row, cropped square-ish the way Messenger shows an album. An odd one
+     * out takes the last row alone. Each opens bigger on a tap, with Save photo under it. One that can't be opened
+     * stays a grey tile, and the line under them says some are missing.
+     */
+    private void messageLogPictures(LinearLayout bubbles, List<String> names) {
+        SettingsUi ui = ui();
+        SettingsText text = page.text;
+        LinearLayout grid = ui.column();
+        grid.setTag("message_log_photos");
+        LinearLayout.LayoutParams gridParams = new LinearLayout.LayoutParams(-1, -2);
+        gridParams.topMargin = ui.dp(4);
+        bubbles.addView(grid, gridParams);
+        TextView missing = ui.text(text.get("message_log_photo_missing"), 13, look().muted, false);
+        missing.setTag("message_log_photo_missing");
+        missing.setVisibility(View.GONE);
+        ui.add(bubbles, missing, 4);
+        int width = page.getResources().getDisplayMetrics().widthPixels / 2;
+        int gap = ui.dp(2);
+        LinearLayout row = null;
+        for (int i = 0; i < names.size(); i++) {
+            if (i % 2 == 0) {
+                row = ui.row();
+                LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, ui.dp(i == names.size() - 1 ? 200 : 150));
+                if (i > 0) rowParams.topMargin = gap;
+                grid.addView(row, rowParams);
+            }
+            String name = names.get(i);
+            ImageView picture = messageLogPictureView(12);
+            picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            picture.setBackgroundColor((look().muted & 0x00ffffff) | 0x22000000);
+            LinearLayout.LayoutParams cellParams = new LinearLayout.LayoutParams(0, -1, 1);
+            if (i % 2 == 1) cellParams.setMarginStart(gap);
+            row.addView(picture, cellParams);
+            // A tile that can't be opened stays grey, so the album keeps its shape.
+            showMessageLogPicture(picture, missing, name, width);
+            picture.setOnClickListener(clicked -> showMessageLogPhoto(name));
+        }
+    }
+
+    /** A picture on a card, with corners of [radius] dp, which opens bigger when tapped. */
+    private ImageView messageLogPictureView(int radius) {
+        ImageView picture = new ImageView(page);
+        picture.setTag("message_log_photo");
+        picture.setContentDescription(page.text.get("message_log_photo"));
+        int corner = ui().dp(radius);
+        picture.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), corner);
+            }
+        });
+        picture.setClipToOutline(true);
+        return picture;
     }
 
     /**
@@ -953,10 +1020,138 @@ final class MessageLogSheet {
         screen.setLayoutParams(params);
     }
 
-    /** Opens the picture off the main thread and shows it once it's ready. One that can't be opened says so in its place. */
-    private void showMessageLogPicture(ImageView view, TextView missing, String name) {
+    /**
+     * Opens the photo kept under [name] in its own window over the log, as big as the screen lets it, from the log's
+     * sealed copy. Save photo puts a copy in the phone's gallery, the one way a photo leaves the log in the clear.
+     */
+    private void showMessageLogPhoto(String name) {
+        if (page.isFinishing() || page.isDestroyed() || messageLogPhotoDialog != null) return;
+        SettingsUi ui = ui();
+        SettingsText text = page.text;
+        SettingsDialog sheet = new SettingsDialog(page, ui, text, text.get("message_log_photo"), text.get("message_log_photo_hint"));
+        Dialog dialog = sheet.dialog;
+        messageLogPhotoDialog = dialog;
+        // The log's own window is kept out of screenshots before Android 13, so the photo's is too.
+        if (Build.VERSION.SDK_INT < 33 && dialog.getWindow() != null) {
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        android.util.DisplayMetrics screen = page.getResources().getDisplayMetrics();
+        ImageView picture = new ImageView(page);
+        picture.setTag("message_log_photo_full");
+        picture.setContentDescription(text.get("message_log_photo"));
+        picture.setAdjustViewBounds(true);
+        picture.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        picture.setMaxHeight(screen.heightPixels * 2 / 3);
+        picture.setVisibility(View.GONE);
+        sheet.body.addView(picture, new LinearLayout.LayoutParams(-1, -2));
+        TextView missing = ui.text(text.get("message_log_photo_missing"), 13, ui.muted, false);
+        missing.setTag("message_log_photo_full_missing");
+        missing.setVisibility(View.GONE);
+        ui.add(sheet.body, missing, 8);
+        dialog.setOnDismissListener(dismissed -> {
+            if (messageLogPhotoDialog == dismissed) messageLogPhotoDialog = null;
+        });
+        Button save = ui.button(text.get("message_log_photo_save"));
+        save.setTag("message_log_photo_save");
+        save.setEnabled(false);
+        save.setOnClickListener(clicked -> saveMessageLogPhoto(name, save));
+        sheet.action(save);
+        Button close = ui.primaryButton(text.get("message_log_close"));
+        close.setTag("message_log_photo_close");
+        close.setOnClickListener(clicked -> dialog.dismiss());
+        sheet.action(close);
+        sheet.show();
         Context context = page.getApplicationContext();
-        int width = page.getResources().getDisplayMetrics().widthPixels;
+        int width = Math.max(screen.widthPixels, screen.heightPixels);
+        MESSAGE_LOG_PICTURES.execute(() -> {
+            Bitmap opened = null;
+            try {
+                opened = MessageLogMedia.picture(context, name, width);
+            } catch (Exception unreadable) {
+                Settings.hookFailedPrivately(MessageLog.KEY, "Can't open a photo in the message log", unreadable);
+            }
+            Bitmap shown = opened;
+            page.runOnUiThread(() -> {
+                if (page.isFinishing() || page.isDestroyed() || messageLogPhotoDialog != dialog) return;
+                if (shown == null) {
+                    missing.setVisibility(View.VISIBLE);
+                    return;
+                }
+                picture.setImageBitmap(shown);
+                picture.setVisibility(View.VISIBLE);
+                save.setEnabled(true);
+            });
+        });
+    }
+
+    /**
+     * Saves the photo kept under [name] to the gallery, off the main thread, and says how it went. Before Android 10 the
+     * gallery needs a permission Messenger may not have, so a file picker asks where the photo goes instead.
+     */
+    private void saveMessageLogPhoto(String name, Button save) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            pickPhotoFile(name);
+            return;
+        }
+        save.setEnabled(false);
+        Context context = page.getApplicationContext();
+        MESSAGE_LOG_WORK.execute(() -> {
+            boolean saved = false;
+            try {
+                saved = MessageLogMedia.saveToGallery(context, name, System.currentTimeMillis());
+            } catch (Exception failure) {
+                Settings.hookFailedPrivately(MessageLog.KEY, "Can't save a photo from the message log", failure);
+            }
+            boolean done = saved;
+            page.runOnUiThread(() -> {
+                if (page.isFinishing() || page.isDestroyed()) return;
+                save.setEnabled(true);
+                page.feedback(page.text.get(done ? "message_log_photo_saved" : "message_log_save_failed"), Toast.LENGTH_LONG);
+            });
+        });
+    }
+
+    private void pickPhotoFile(String name) {
+        if (messageLogSavingPhoto != null) return;
+        messageLogSavingPhoto = name;
+        Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+            .putExtra(Intent.EXTRA_TITLE, MessageLogMedia.photoFileName("image/jpeg", System.currentTimeMillis()));
+        try { page.startActivityForResult(picker, SettingsActivity.SAVE_MESSAGE_LOG_PHOTO); }
+        catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+            messageLogSavingPhoto = null;
+            page.feedback(page.text.get("message_log_save_failed"), Toast.LENGTH_LONG);
+        }
+    }
+
+    /** The photo picker's answer: the photo is written into the file picked for it. */
+    void photoSaveResult(int result, Intent data) {
+        String name = messageLogSavingPhoto;
+        messageLogSavingPhoto = null;
+        if (result != Activity.RESULT_OK || name == null || data == null || data.getData() == null) return;
+        Uri document = data.getData();
+        if (!"content".equals(document.getScheme())) {
+            page.feedback(page.text.get("message_log_save_failed"), Toast.LENGTH_LONG);
+            return;
+        }
+        Context context = page.getApplicationContext();
+        MESSAGE_LOG_WORK.execute(() -> {
+            boolean saved = false;
+            try {
+                saved = MessageLogMedia.saveTo(context, name, document);
+            } catch (Exception failure) {
+                Settings.hookFailedPrivately(MessageLog.KEY, "Can't save a photo from the message log", failure);
+            }
+            boolean done = saved;
+            page.runOnUiThread(() -> {
+                if (page.isFinishing() || page.isDestroyed()) return;
+                page.feedback(page.text.get(done ? "message_log_photo_saved_file" : "message_log_save_failed"), Toast.LENGTH_LONG);
+            });
+        });
+    }
+
+    /** Opens the picture off the main thread and shows it once it's ready. One that can't be opened says so in its place. */
+    private void showMessageLogPicture(ImageView view, TextView missing, String name, int width) {
+        Context context = page.getApplicationContext();
         LinearLayout results = messageLogResults;
         MESSAGE_LOG_PICTURES.execute(() -> {
             android.graphics.Bitmap picture = null;

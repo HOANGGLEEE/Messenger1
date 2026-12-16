@@ -766,6 +766,10 @@ message_log_rename_failed	Ad kaydedilemedi. Tekrar dene.
 message_log_attachment	Fotoğraf veya ek
 message_log_photo	Fotoğraf
 message_log_photo_missing	Bu fotoğraf gösterilemedi.
+message_log_photo_hint	Günlüğün bu telefonda şifreli kalan kendi kopyasından gösterilir. Fotoğrafı kaydet, galeriye diğer uygulamaların görebileceği bir kopya koyar.
+message_log_photo_save	Fotoğrafı kaydet
+message_log_photo_saved	Fotoğraf Pictures/HushMessenger klasörüne kaydedildi.
+message_log_photo_saved_file	Fotoğraf kaydedildi.
 message_log_keep_photos	Fotoğrafları tam boyutta sakla
 message_log_keep_photos_help	Fotoğraf kayda eklenirken gönderildiği boyutuyla indirilir, böylece gönderen geri çekse bile görebilirsin. Bu kapalıyken kayıt yalnızca bildirimdeki küçük ön izlemeyi tutar, o da sadece uçtan uca şifreli olmayan sohbetlerde. Fotoğraflar kaydın geri kalanından çok daha fazla yer kaplar ve mesajları gittiğinde onlar da gider.
 message_log_keep_videos	Videoları sakla
@@ -1101,8 +1105,10 @@ gallery_to_chat.title	Galeriden seçilenleri sohbete koy
 gallery_to_chat.description	'Galeri uygulamanı aç' açıkken seçtiklerin, düzenleyici veya Şuraya gönder sayfası yerine Messenger'ın kendi galerisindeki gibi sohbetin mesaj kutusuna gider. Gönder'e dokunana kadar hiçbir şey gönderilmez. Zaten açık olan bir sohbetin yeniden açılması gerekir.
 paste_photo.title	Sohbete fotoğraf yapıştır
 paste_photo.description	Bir sohbete yapıştırdığın fotoğraf, kendi başına gitmek yerine galeriden seçtiğin bir fotoğraf gibi sohbetin mesaj kutusuna gider. Gönder'e dokunana kadar hiçbir şey gönderilmez, böylece bir açıklama ekleyebilir ya da fikrini değiştirebilirsin. Yapıştırdığın metin ve klavyenin GIF'leri eskisi gibi çalışır. Zaten açık olan bir sohbetin yeniden açılması gerekir.
+send_audio.title	Ses dosyalarını sesli mesaj olarak gönder
+send_audio.description	Bir sohbette + ile açılan menüdeki Dosya ile gönderdiğin bir ses dosyası, örneğin bir MP3, indirilecek bir dosya yerine karşı tarafın doğrudan sohbette dinlediği bir sesli mesaj olarak gider.
 instant_gallery.title	Instants'ı galeriden gönder
-instant_gallery.description	Instants'ta deklanşöre dokunmak fotoğraf çekmek yerine telefonunun galeri uygulamasını açar. Seçtiğin fotoğraf, kameranın şekline göre kırpılıp Instant olarak gider. Galeriden geri çıkarsan hiçbir şey gönderilmez.
+instant_gallery.description	Instants'ta deklanşöre yarım saniye kadar basılı tutmak fotoğraf çekmek yerine telefonunun galeri uygulamasını açar; kısa bir dokunuş yine fotoğraf çeker. Seçtiğin fotoğraf, kameranın şekline göre kırpılıp Instant olarak gider. Galeriden geri çıkarsan hiçbir şey gönderilmez.
 view_once_anywhere.title	Her sohbette Bir kez görüntüle sun
 view_once_anywhere.description	Messenger'ın galerisi Bir kez görüntüle düğmesini yalnızca bazı sohbetlerde gösterir, bu yüzden bir grup onu hiç görmez. Bu, galeri nerede açılırsa açılsın düğmeyi sunar. Karşı taraftaki Messenger'ın bunu Bir kez görüntüle sayıp saymaması hâlâ Meta'ya bağlı.
 external_browser.title	Web bağlantılarını dışarıda aç

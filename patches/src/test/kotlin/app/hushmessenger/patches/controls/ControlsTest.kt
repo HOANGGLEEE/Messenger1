@@ -249,6 +249,114 @@ class ControlsTest {
     }
 
     /**
+     * A build whose debug writer names is_placeholder sends the list wrapper's set flag to Settings, with whether the row
+     * is Messenger's "deleted a message" placeholder in place of the known answer, so the placeholder keeps Messenger's
+     * small italic bubble. An encrypted chat's row keeps its flag as it is: its placeholder getter takes the hook
+     * instead. Other builds keep the old call.
+     */
+    @Test fun theUnsentFlagHookTellsSettingsWhetherTheRowIsMessengersPlaceholder() = withCqlRowNames {
+        val saved = messagePlaceholderGetterName
+        try {
+            messagePlaceholderGetterName = "E31"
+            val cqlFlag = cqlRowFixture(placeholderGetter = "E31").methods.single { it.name == "Btd" }
+            val cqlStock = cqlFlag.implementation!!.instructions.toList()
+            cqlFlag.injectDeltaUnsent()
+            assertEquals(cqlStock, cqlFlag.implementation!!.instructions.toList())
+            // The list wrapper's p0 and p1 are v1 and v2.
+            for ((type, flag, params) in listOf(
+                Triple("Lfixture/MessageWrapper;", messageWrapperFixture().methods.single { it.name == "Btd" }, listOf(1, 2)),
+            )) {
+                val stock = flag.implementation!!.instructions.toList()
+                flag.injectDeltaUnsent()
+                val code = flag.implementation!!.instructions.toList()
+                val at = stock.size - 1
+                fun called(i: Int) = ((code[i] as ReferenceInstruction).reference as MethodReference).toString()
+                fun registers(i: Int) = (code[i] as FiveRegisterInstruction).let { listOf(it.registerC, it.registerD, it.registerE).take(it.registerCount) }
+                fun target(i: Int) = (code[i] as OneRegisterInstruction).registerA
+                assertEquals(stock.dropLast(1), code.take(at), type)
+                assertEquals(stock.last(), code.last(), type)
+                assertEquals(at + 8, code.size, type)
+                // A clear flag goes straight to the stock return.
+                assertEquals(Opcode.IF_EQZ, code[at].opcode)
+                assertEquals(0, target(at))
+                val skipTo = code.take(at).sumOf { it.codeUnits } + (code[at] as OffsetInstruction).codeOffset
+                assertEquals(code.dropLast(1).sumOf { it.codeUnits }, skipTo, type)
+                assertEquals("$type->E31(I)Z", called(at + 1))
+                assertEquals(params, registers(at + 1))
+                assertEquals(0, target(at + 2))
+                assertEquals("$type->B9d(I)Ljava/lang/String;", called(at + 3))
+                assertEquals(params, registers(at + 3))
+                assertEquals(params[1], target(at + 4))
+                assertEquals("$SETTINGS->suppressUnsentRow(ZLjava/lang/String;)Z", called(at + 5))
+                assertEquals(listOf(0, params[1]), registers(at + 5))
+                assertEquals(Opcode.MOVE_RESULT, code[at + 6].opcode)
+                assertEquals(0, target(at + 6))
+            }
+            messagePlaceholderGetterName = ""
+            val older = cqlRowFixture().methods.single { it.name == "Btd" }
+            older.injectDeltaUnsent()
+            val code = older.implementation!!.instructions.toList()
+            assertEquals("$SETTINGS->suppressUnsent(ZLjava/lang/String;)Z",
+                code.mapNotNull { ((it as? ReferenceInstruction)?.reference as? MethodReference)?.toString() }.single { it.startsWith(SETTINGS) })
+        } finally {
+            messagePlaceholderGetterName = saved
+        }
+    }
+
+    /**
+     * 588's encrypted group chats show an unsent message in its own row. Its placeholder getter answers stock for a row
+     * already a placeholder or not unsent; for any other row it asks Settings, by the row's id, whether it's a kept
+     * message, so Messenger draws it in the small italic bubble with the kept words, as in a 1-1 chat.
+     */
+    @Test fun anEncryptedChatsPlaceholderGetterAsksSettingsOnlyForAnUnsentRowThatIsntOne() = withCqlRowNames {
+        val saved = messagePlaceholderGetterName
+        try {
+            messagePlaceholderGetterName = "E31"
+            val row = cqlRowFixture(placeholderGetter = "E31")
+            val flag = row.methods.single { it.name == "Btd" }
+            val getter = row.keptUnsentPlaceholderGetter(flag)
+            assertEquals("Lfixture/CqlRow;->E31(I)Z", getter.hookId())
+            val stock = getter.implementation!!.instructions.toList()
+            getter.injectKeptUnsentPlaceholder(flag.name)
+            val code = getter.implementation!!.instructions.toList()
+            val at = stock.size - 1
+            fun called(i: Int) = ((code[i] as ReferenceInstruction).reference as MethodReference).toString()
+            fun registers(i: Int) = (code[i] as FiveRegisterInstruction).let { listOf(it.registerC, it.registerD, it.registerE).take(it.registerCount) }
+            fun target(i: Int) = (code[i] as OneRegisterInstruction).registerA
+            fun jumpsTo(i: Int) = code.take(i).sumOf { it.codeUnits } + (code[i] as OffsetInstruction).codeOffset
+            val stockReturn = code.dropLast(1).sumOf { it.codeUnits }
+            assertEquals(stock.dropLast(1), code.take(at))
+            assertEquals(stock.last(), code.last())
+            assertEquals(at + 9, code.size)
+            // Already a placeholder: the stock answer.
+            assertEquals(Opcode.IF_NEZ, code[at].opcode)
+            assertEquals(0, target(at))
+            assertEquals(stockReturn, jumpsTo(at))
+            // The row's p0 and p1 are v2 and v3. Its unsent flag, read stock.
+            assertEquals("Lfixture/CqlRow;->Btd(I)Z", called(at + 1))
+            assertEquals(listOf(2, 3), registers(at + 1))
+            assertEquals(0, target(at + 2))
+            // Not unsent: still not a placeholder.
+            assertEquals(Opcode.IF_EQZ, code[at + 3].opcode)
+            assertEquals(0, target(at + 3))
+            assertEquals(stockReturn, jumpsTo(at + 3))
+            assertEquals("Lfixture/CqlRow;->B9d(I)Ljava/lang/String;", called(at + 4))
+            assertEquals(listOf(2, 3), registers(at + 4))
+            // v1 held the result set, which the stock read is done with.
+            assertEquals(1, target(at + 5))
+            assertEquals("$SETTINGS->keptUnsentPlaceholder(Ljava/lang/String;)Z", called(at + 6))
+            assertEquals(listOf(1), registers(at + 6))
+            assertEquals(Opcode.MOVE_RESULT, code[at + 7].opcode)
+            assertEquals(0, target(at + 7))
+            // A row class without the getter stops the patch before anything changes.
+            val without = cqlRowFixture()
+            assertFailsWith<PatchException> { without.keptUnsentPlaceholderGetter(without.methods.single { it.name == "Btd" }) }
+        } finally {
+            messagePlaceholderGetterName = saved
+        }
+    }
+
+    /**
      * #196: Hide messages with your words reads a chat row's text through the same getter Keep unsent messages uses, so
      * it can show [hidden] in the row's place. The block runs both controls' gates, so the second control through finds
      * the route already there, validates against that rather than a stock body, and changes nothing.

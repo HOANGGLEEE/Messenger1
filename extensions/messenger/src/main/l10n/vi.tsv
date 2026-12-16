@@ -766,6 +766,10 @@ message_log_rename_failed	Không lưu được tên. Hãy thử lại.
 message_log_attachment	Ảnh hoặc tệp đính kèm
 message_log_photo	Ảnh
 message_log_photo_missing	Không thể hiển thị ảnh này.
+message_log_photo_hint	Hiện từ bản sao của nhật ký, bản đó vẫn được mã hóa trong điện thoại này. Lưu ảnh sẽ đặt một bản sao vào thư viện ảnh, nơi các ứng dụng khác có thể thấy.
+message_log_photo_save	Lưu ảnh
+message_log_photo_saved	Đã lưu ảnh vào Pictures/HushMessenger.
+message_log_photo_saved_file	Đã lưu ảnh.
 message_log_keep_photos	Giữ ảnh ở kích cỡ đầy đủ
 message_log_keep_photos_help	Tải ảnh về ngay khi nó được ghi vào nhật ký, đúng kích cỡ lúc gửi, nên bạn vẫn xem được sau khi người gửi thu hồi. Không bật thì nhật ký chỉ giữ ảnh xem trước nhỏ từ thông báo, và chỉ trong những đoạn chat không được mã hóa đầu cuối. Ảnh chiếm nhiều dung lượng hơn hẳn phần còn lại của nhật ký, và chúng mất đi cùng với tin nhắn của mình.
 message_log_keep_videos	Giữ video
@@ -1101,8 +1105,10 @@ gallery_to_chat.title	Đưa mục đã chọn vào phòng chat
 gallery_to_chat.description	Khi bật Mở ứng dụng thư viện của điện thoại, những gì bạn chọn sẽ vào ô tin nhắn của phòng chat giống như thư viện riêng của Messenger, thay vì trình chỉnh sửa hoặc bảng 'Gửi đến'. Không có gì được gửi cho đến khi bạn nhấn Gửi.
 paste_photo.title	Dán ảnh vào phòng chat
 paste_photo.description	Ảnh bạn dán vào phòng chat sẽ vào ô tin nhắn của phòng chat giống như ảnh chọn từ thư viện, thay vì tự gửi đi. Không có gì được gửi cho đến khi bạn nhấn Gửi, nên bạn có thể thêm chú thích hoặc đổi ý. Văn bản đã dán và GIF của bàn phím vẫn hoạt động như trước. Phòng chat đang mở sẵn cần được mở lại.
+send_audio.title	Gửi tệp âm thanh thành tin nhắn thoại
+send_audio.description	Tệp âm thanh bạn gửi bằng File trong menu mà + mở ra trong đoạn chat, chẳng hạn một tệp MP3, được gửi thành tin nhắn thoại để người kia nghe ngay trong đoạn chat thay vì một tệp phải tải về.
 instant_gallery.title	Gửi Instants từ thư viện
-instant_gallery.description	Chạm nút chụp trong Instants sẽ mở ứng dụng thư viện của điện thoại thay vì chụp ảnh. Ảnh bạn chọn sẽ được gửi dưới dạng Instant, cắt theo khung hình của camera. Thoát khỏi thư viện mà không chọn thì không có gì được gửi.
+instant_gallery.description	Nhấn giữ nút chụp trong Instants khoảng nửa giây sẽ mở ứng dụng thư viện của điện thoại thay vì chụp ảnh; chạm nhanh vẫn chụp ảnh như thường. Ảnh bạn chọn sẽ được gửi dưới dạng Instant, cắt theo khung hình của camera. Thoát khỏi thư viện mà không chọn thì không có gì được gửi.
 view_once_anywhere.title	Cho dùng Xem một lần trong mọi đoạn chat
 view_once_anywhere.description	Thư viện của Messenger chỉ hiện nút Xem một lần trong một số đoạn chat, nên nhóm thì không bao giờ có. Tùy chọn này cho dùng nút đó ở mọi nơi thư viện mở ra. Còn Messenger của người nhận có coi đó là Xem một lần hay không thì vẫn do Meta quyết định.
 external_browser.title	Mở liên kết web trong trình duyệt ngoài

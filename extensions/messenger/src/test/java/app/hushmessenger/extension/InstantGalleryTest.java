@@ -13,9 +13,11 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.net.Uri;
 import android.os.Looper;
+import android.view.ViewConfiguration;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
@@ -48,15 +50,22 @@ public class InstantGalleryTest {
         Frame(Bitmap photo) { this.photo = photo; }
     }
 
+    /** The shutter controller's press sources. */
+    enum Source { TOUCH, VOLUME_KEY }
+
     /**
-     * Messenger's Instants shutter callback after the patch: it asks [InstantGallery.capture] first, then takes the
-     * camera's admission, reads its photo twice through [InstantGallery.frame] inside its own catch, recycles the second
-     * read and sends the first. A failed read is its own drop of a capture it couldn't use. Admission is released either way.
+     * Messenger's Instants shutter after the patch. Its controller hears each press start and end and takes the photo
+     * with its trigger, which asks [InstantGallery.shutter] first; the camera hands the photo to the capture callback.
+     * That asks [InstantGallery.capture] first, then takes the camera's admission, reads its photo twice through
+     * [InstantGallery.frame] inside its own catch, recycles the second read and sends the first. A failed read is its own
+     * drop of a capture it couldn't use. Admission is released either way.
      */
     static final class Shutter {
         boolean admit = true;
         int admitted, dropped, released;
         final List<Bitmap> sent = new ArrayList<>();
+        /** The photo the camera takes next. */
+        Frame next;
 
         @SuppressWarnings("unused") // Run again by name through reflection, like the patched callback.
         private void EKR(Frame frame) {
@@ -74,8 +83,47 @@ public class InstantGalleryTest {
             released++;
         }
 
-        void press(Frame frame) { EKR(frame); }
+        /** The controller's trigger: the camera takes the next photo and hands it to the callback. */
+        @SuppressWarnings("unused") // Called by name through reflection too, like the patched controller's.
+        public void A07() {
+            if (InstantGallery.shutter()) return;
+            Frame frame = next;
+            next = null;
+            EKR(frame);
+        }
+
+        void down(Source source) { InstantGallery.pressDown(this, source, "A07"); }
+
+        void up(Source source) { InstantGallery.pressUp(source); }
+
+        /** A finger on the shutter for [held] milliseconds: the trigger and the press's end come as it lifts. */
+        void touch(Frame frame, long held) {
+            next = frame;
+            down(Source.TOUCH);
+            idle(held);
+            if (next == null) next = camera(120, 160);
+            A07();
+            up(Source.TOUCH);
+        }
+
+        /** A tap of the shutter. */
+        void press(Frame frame) { touch(frame, 100); }
+
+        /** The shutter held past a long press before it's let go. */
+        void hold(Frame frame) { touch(frame, ViewConfiguration.getLongPressTimeout() + 200); }
+
+        /** The volume key, held as long: its own press source, which always takes the camera's photo. */
+        void key(Frame frame) {
+            next = frame;
+            down(Source.VOLUME_KEY);
+            idle(ViewConfiguration.getLongPressTimeout() + 200);
+            A07();
+            up(Source.VOLUME_KEY);
+        }
     }
+
+    /** Main-thread time passing, with what's due on it run. */
+    static void idle(long millis) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis)); }
 
     @Before public void reset() {
         originalWork = InstantGallery.work;
@@ -143,7 +191,7 @@ public class InstantGalleryTest {
         installGallery();
         Shutter shutter = new Shutter();
         Frame frame = camera(120, 160);
-        shutter.press(frame);
+        shutter.hold(frame);
         assertNull(shadowOf(app).getNextStartedActivity());
         assertEquals(1, shutter.admitted);
         assertEquals(List.of(frame.photo), shutter.sent);
@@ -151,11 +199,74 @@ public class InstantGalleryTest {
         assertTrue(Settings.hookErrors.isEmpty());
     }
 
-    @Test public void onThePressIsHeldAndThePickScreenOpens() {
+    @Test public void aTapOrTheVolumeKeyTakesItsOwnPhoto() {
         installGallery();
         switchOn();
         Shutter shutter = new Shutter();
-        shutter.press(camera(120, 160));
+        Frame tapped = camera(120, 160), keyed = camera(120, 160), brief = camera(120, 160);
+        shutter.press(tapped);
+        shutter.key(keyed);
+        // Let go before a long press is still a tap, and the long-press check that comes later finds it up.
+        shutter.touch(brief, ViewConfiguration.getLongPressTimeout() - 50);
+        idle(1000);
+        assertNull(shadowOf(app).getNextStartedActivity());
+        assertEquals(List.of(tapped.photo, keyed.photo, brief.photo), shutter.sent);
+        assertFalse(InstantGallery.holding());
+        assertEquals(0, Settings.lastActive(InstantGallery.KEY));
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    @Test public void aHeldPressTakesItsPhotoOnceAndOnlyItsOwnReleaseIsSkipped() {
+        installGallery();
+        switchOn();
+        Shutter shutter = new Shutter();
+        Frame held = camera(120, 160);
+        shutter.next = held;
+        shutter.down(Source.TOUCH);
+        idle(ViewConfiguration.getLongPressTimeout() + 10);
+        // The photo was taken while the finger was still down, and the gallery opened for it.
+        assertTrue(InstantGallery.holding());
+        startedScreen();
+        assertNull(shutter.next);
+        // The pick screen took the touch away: the press ends with no photo of its own.
+        shutter.up(Source.TOUCH);
+        InstantGallery.canceled();
+        assertEquals(1, shutter.dropped);
+        // Messenger's own photo for a held press that ends now is skipped, once.
+        assertTrue(InstantGallery.shutter());
+        assertFalse(InstantGallery.shutter());
+        // A capture long after the release isn't skipped and isn't held.
+        Frame later = camera(120, 160);
+        shutter.next = later;
+        idle(InstantGallery.RELEASE_WINDOW + 1);
+        shutter.A07();
+        assertNull(shadowOf(app).getNextStartedActivity());
+        assertSame(later.photo, shutter.sent.get(0));
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    @Test public void aHeldPressWhoseOwnPhotoNeverComesDoesntSkipTheNext() {
+        installGallery();
+        switchOn();
+        Shutter shutter = new Shutter();
+        shutter.next = camera(120, 160);
+        shutter.down(Source.TOUCH);
+        idle(ViewConfiguration.getLongPressTimeout() + 10);
+        startedScreen();
+        shutter.up(Source.TOUCH);
+        InstantGallery.canceled();
+        // The next press is its own.
+        Frame tapped = camera(120, 160);
+        shutter.press(tapped);
+        assertSame(tapped.photo, shutter.sent.get(0));
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    @Test public void aHeldPressIsHeldAndThePickScreenOpens() {
+        installGallery();
+        switchOn();
+        Shutter shutter = new Shutter();
+        shutter.hold(camera(120, 160));
         assertEquals("The camera's admission was taken while the gallery was open", 0, shutter.admitted);
         assertTrue(InstantGallery.holding());
         Intent screen = startedScreen();
@@ -171,7 +282,7 @@ public class InstantGalleryTest {
         assertFalse(Settings.available(InstantGallery.KEY));
         Shutter shutter = new Shutter();
         Frame frame = camera(120, 160);
-        shutter.press(frame);
+        shutter.hold(frame);
         shadowOf(Looper.getMainLooper()).idle();
         assertEquals(new SettingsText(app).get("gallery_missing"), ShadowToast.getTextOfLatestToast());
         assertEquals(List.of(frame.photo), shutter.sent);
@@ -193,7 +304,7 @@ public class InstantGalleryTest {
         switchOn();
         Shutter shutter = new Shutter();
         Frame frame = camera(120, 160);
-        shutter.press(frame);
+        shutter.hold(frame);
         boolean[] done = {false};
         InstantGallery.picked(app, savedBands(), () -> done[0] = true);
         assertEquals(1, shutter.admitted);
@@ -219,7 +330,7 @@ public class InstantGalleryTest {
         installGallery();
         switchOn();
         Shutter shutter = new Shutter();
-        shutter.press(camera(120, 160));
+        shutter.hold(camera(120, 160));
         InstantGallery.canceled();
         assertEquals(1, shutter.admitted);
         assertEquals(1, shutter.dropped);
@@ -228,8 +339,8 @@ public class InstantGalleryTest {
         assertFalse(InstantGallery.holding());
         assertTrue(Settings.hookErrors.isEmpty());
 
-        // The shutter is free again: the next press opens the gallery.
-        shutter.press(camera(120, 160));
+        // The shutter is free again: the next held press opens the gallery.
+        shutter.hold(camera(120, 160));
         assertTrue(InstantGallery.holding());
     }
 
@@ -237,9 +348,9 @@ public class InstantGalleryTest {
         installGallery();
         switchOn();
         Shutter first = new Shutter(), second = new Shutter();
-        first.press(camera(120, 160));
+        first.hold(camera(120, 160));
         startedScreen();
-        second.press(camera(120, 160));
+        second.hold(camera(120, 160));
         assertEquals(1, first.dropped);
         assertEquals(1, first.released);
         assertEquals(0, second.admitted);
@@ -253,7 +364,7 @@ public class InstantGalleryTest {
         installGallery();
         switchOn();
         Shutter shutter = new Shutter();
-        shutter.press(camera(120, 160));
+        shutter.hold(camera(120, 160));
         startedScreen();
         // Messenger had already let go of the held press, so the replay doesn't get the camera's admission.
         shutter.admit = false;
@@ -265,6 +376,7 @@ public class InstantGalleryTest {
 
         shutter.admit = true;
         Frame next = camera(160, 120);
+        // A tap is enough, as the toast says.
         shutter.press(next);
         assertNull("The next press went to the gallery again", shadowOf(app).getNextStartedActivity());
         assertEquals(1, shutter.sent.size());
@@ -275,7 +387,7 @@ public class InstantGalleryTest {
         assertFalse(InstantGallery.picked());
 
         // The press after that opens the gallery again.
-        shutter.press(camera(120, 160));
+        shutter.hold(camera(120, 160));
         assertTrue(InstantGallery.holding());
         startedScreen();
         assertEquals(1, shutter.sent.size());
@@ -287,7 +399,7 @@ public class InstantGalleryTest {
         installGallery();
         switchOn();
         Shutter shutter = new Shutter();
-        shutter.press(camera(120, 160));
+        shutter.hold(camera(120, 160));
         // Pause came on while the gallery was open: the pick is let go and the held press dropped.
         Settings.preferences.edit().putBoolean("paused", true).commit();
         InstantGallery.picked(app, savedBands(), () -> {});
@@ -299,7 +411,7 @@ public class InstantGalleryTest {
         // A held press, then the switch goes off: the next press drops it and takes its own photo.
         Settings.preferences.edit().putBoolean("paused", false).commit();
         Shutter held = new Shutter();
-        held.press(camera(120, 160));
+        held.hold(camera(120, 160));
         assertTrue(InstantGallery.holding());
         Settings.preferences.edit().putBoolean(InstantGallery.KEY, false).commit();
         Frame frame = camera(120, 160);
@@ -310,7 +422,7 @@ public class InstantGalleryTest {
 
         // A pick still waiting is let go the same way.
         switchOn();
-        held.press(camera(120, 160));
+        held.hold(camera(120, 160));
         held.admit = false;
         InstantGallery.picked(app, savedBands(), () -> {});
         assertTrue(InstantGallery.picked());
@@ -357,7 +469,16 @@ public class InstantGalleryTest {
                 throw new IllegalStateException("Messenger changed its shutter");
             }
         };
-        assertEquals(1, InstantGallery.capture(broken, camera(120, 160), "EKR"));
+        Frame frame = camera(120, 160);
+        Object controller = new Object() {
+            @SuppressWarnings("unused") public void A07() {
+                if (InstantGallery.shutter()) return;
+                assertEquals(1, InstantGallery.capture(broken, frame, "EKR"));
+            }
+        };
+        InstantGallery.pressDown(controller, Source.TOUCH, "A07");
+        idle(ViewConfiguration.getLongPressTimeout() + 10);
+        assertTrue(InstantGallery.holding());
         InstantGallery.canceled();
         assertTrue(Settings.hookErrors.containsKey(InstantGallery.KEY));
         assertFalse(InstantGallery.holding());
@@ -368,7 +489,7 @@ public class InstantGalleryTest {
         installGallery();
         switchOn();
         Shutter shutter = new Shutter();
-        shutter.press(camera(120, 160));
+        shutter.hold(camera(120, 160));
         try (ActivityController<InstantPickActivity> controller = Robolectric.buildActivity(InstantPickActivity.class).setup()) {
             ShadowActivity screen = shadowOf(controller.get());
             ShadowActivity.IntentForResult started = screen.getNextStartedActivityForResult();
@@ -392,7 +513,7 @@ public class InstantGalleryTest {
         installGallery();
         switchOn();
         Shutter shutter = new Shutter();
-        shutter.press(camera(120, 160));
+        shutter.hold(camera(120, 160));
         try (ActivityController<InstantPickActivity> controller = Robolectric.buildActivity(InstantPickActivity.class).setup()) {
             ShadowActivity screen = shadowOf(controller.get());
             screen.receiveResult(screen.getNextStartedActivityForResult().intent, Activity.RESULT_CANCELED, null);
@@ -401,7 +522,7 @@ public class InstantGalleryTest {
         assertEquals(1, shutter.dropped);
 
         // A gallery that says OK but hands nothing back is a back-out too.
-        shutter.press(camera(120, 160));
+        shutter.hold(camera(120, 160));
         try (ActivityController<InstantPickActivity> controller = Robolectric.buildActivity(InstantPickActivity.class).setup()) {
             ShadowActivity screen = shadowOf(controller.get());
             screen.receiveResult(screen.getNextStartedActivityForResult().intent, Activity.RESULT_OK, new Intent());
@@ -410,7 +531,7 @@ public class InstantGalleryTest {
         assertEquals(2, shutter.dropped);
 
         // Closed some other way before the gallery answered.
-        shutter.press(camera(120, 160));
+        shutter.hold(camera(120, 160));
         ActivityController<InstantPickActivity> closed = Robolectric.buildActivity(InstantPickActivity.class).setup();
         closed.get().finish();
         closed.pause().stop().destroy();
@@ -424,7 +545,7 @@ public class InstantGalleryTest {
         installGallery();
         switchOn();
         Shutter shutter = new Shutter();
-        shutter.press(camera(120, 160));
+        shutter.hold(camera(120, 160));
         shadowOf(app.getPackageManager()).removeResolveInfosForIntent(new Intent(Intent.ACTION_PICK).setType("image/*"), "com.example.gallery");
         // The shutter's own start of the pick screen comes off the shared queue first.
         Intent opened = shadowOf(app).getNextStartedActivity();
@@ -442,7 +563,7 @@ public class InstantGalleryTest {
         installGallery();
         switchOn();
         Shutter shutter = new Shutter();
-        shutter.press(camera(120, 160));
+        shutter.hold(camera(120, 160));
         InstantGallery.picked(app, Uri.fromFile(new File(app.getCacheDir(), "no-such-photo.png")), () -> {});
         shadowOf(Looper.getMainLooper()).idle();
         assertEquals(new SettingsText(app).get("gallery_failed"), ShadowToast.getTextOfLatestToast());

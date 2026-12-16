@@ -449,7 +449,14 @@ internal fun debugDumperFixture(
     itemType: String = "Lfixture/KKn;",
     otidGetter: String? = null,
     stampGetters: Boolean = false,
+    placeholderGetter: String? = null,
 ): MutableClass {
+    // 588 writes is_placeholder after is_unsent.
+    val placeholder = placeholderGetter?.let { """
+        invoke-interface {p1}, $itemType->$it()Z
+        move-result v0
+        const-string v0, "is_placeholder="
+    """.trimIndent().prependIndent("        ").trimStart() }.orEmpty()
     // 587 writes the offline threading id between the message id and the text.
     val otid = otidGetter?.let { """
         invoke-interface {p1}, $itemType->$it()Ljava/lang/String;
@@ -470,6 +477,7 @@ internal fun debugDumperFixture(
         move-result v0
         const-string v0, "is_unsent="
         invoke-static {v0, v1, v2}, Lfixture/Helper;->A09(Ljava/lang/String;Ljava/util/AbstractCollection;Z)V
+        $placeholder
         invoke-interface {p1}, $itemType->$idGetter()Ljava/lang/String;
         move-result-object v0
         if-eqz v0, :skip_id
@@ -497,7 +505,20 @@ internal fun messageWrapperFixture(
     unsentGetter: String = "Btd",
     otidGetter: String? = null,
     stampGetters: Boolean = false,
+    placeholderGetter: String? = null,
 ): MutableClass {
+    // 588's wrapper reads the row's own isPlaceholder() straight from the list.
+    val placeholderMethod = placeholderGetter?.let {
+        fixtureMethod("$type->$it(I)Z", """
+            iget-object v0, p0, $type->A00:Ljava/util/List;
+            invoke-interface {v0, p1}, Ljava/util/List;->get(I)Ljava/lang/Object;
+            move-result-object v0
+            check-cast v0, Lfixture/KKn;
+            invoke-interface {v0}, Lfixture/KKn;->isPlaceholder()Z
+            move-result v0
+            return v0
+        """.trimIndent(), registers = 3)
+    }
     val otidMethod = otidGetter?.let {
         fixtureMethod("$type->$it(I)Ljava/lang/String;", """
             invoke-static {p0, p1}, $type->A00(${type}I)Lfixture/KKn;
@@ -551,7 +572,7 @@ internal fun messageWrapperFixture(
     return MutableClass(ImmutableClassDef(type,
         AccessFlags.PUBLIC.value or AccessFlags.ABSTRACT.value,
         "Ljava/lang/Object;", listOf(interfaceType), null, emptySet(), fields,
-        listOfNotNull(bwoMethod, b9dMethod, btdMethod, getCountMethod, otidMethod) + stampMethods))
+        listOfNotNull(bwoMethod, b9dMethod, btdMethod, getCountMethod, otidMethod, placeholderMethod) + stampMethods))
 }
 
 /** One getter of an encrypted chat's row class: one column of its CQL result set, the way every 587 build reads it. */
@@ -580,6 +601,7 @@ internal fun cqlRowFixture(
     otidGetter: String? = "CA3",
     init: String = "Lcom/facebook/msys/mci/CQLResultSet;",
     stampGetters: Boolean = true,
+    placeholderGetter: String? = null,
 ): MutableClass {
     // Columns and reads as 587's 5hn serves them.
     val stampReads = mapOf("CsI" to ("0x4a" to "getLong(II)J"), "Cca" to ("0x44" to "getLong(II)J"), "BxR" to ("0x52" to "getInteger(II)I"),
@@ -597,6 +619,8 @@ internal fun cqlRowFixture(
         fixtureMethod("$type->$idGetter(I)Ljava/lang/String;", cqlGetterBody(type, "0x13"), registers = 4),
         fixtureMethod("$type->$unsentGetter(I)Z", cqlGetterBody(type, "0xe", "getBoolean(II)Z"), registers = 4),
         otidGetter?.let { fixtureMethod("$type->$it(I)Ljava/lang/String;", cqlGetterBody(type, "0x22"), registers = 4) },
+        // 588's is_placeholder, column 23.
+        placeholderGetter?.let { fixtureMethod("$type->$it(I)Z", cqlGetterBody(type, "0x17", "getBoolean(II)Z"), registers = 4) },
     )
     val fields = listOf(ImmutableField(type, "resultSet", "Lcom/facebook/msys/mci/CQLResultSet;", 0, null, null, null))
     return MutableClass(ImmutableClassDef(type, AccessFlags.PUBLIC.value or AccessFlags.FINAL.value,

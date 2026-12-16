@@ -231,6 +231,7 @@ internal val PROFILE_347617503 = ControlProfile(
             "LX/2n1;->A03(Ljava/util/List;)V",
         ),
         "instant_gallery" to setOf("LX/S4K;->Eut(LX/2Wr;)V"),
+        "instant_hold" to setOf("LX/Rr7;->A07()V", "LX/Rr7;->A08(LX/R3b;)V", "LX/Rr7;->A09(LX/R3b;)V"),
         "instants_button" to setOf("LX/21c;->A0G(LX/21c;)V", "LX/cwy;->A0a(LX/cwy;)V"),
         "invisible_buttons" to setOf("LX/1oH;->onViewCreated(Landroid/view/View;Landroid/os/Bundle;)V"),
         "ios_bars" to setOf("LX/1oH;->onViewCreated(Landroid/view/View;Landroid/os/Bundle;)V"),
@@ -371,6 +372,12 @@ internal val PROFILE_347617503 = ControlProfile(
         "select_all_bar" to setOf("LX/2UT;->DDe()Ljava/util/List;"),
         "select_all_click" to setOf("LX/2UT;->ETa(Landroid/view/View;Ljava/lang/String;Ljava/lang/String;I)V"),
         "select_all_state" to setOf("LX/25F;->A00(Lcom/google/common/collect/ImmutableList;)V"),
+        "send_audio" to setOf(
+            "LX/5Dm;->A00([Ljava/lang/String;)Landroid/content/Intent;", "LX/6rS;->A00()Z",
+            "LX/BCW;->A04(LX/0KP;Lcom/facebook/ui/media/attachments/model/MediaResource;LX/4nJ;Ljava/lang/String;Ljava/lang/String;)V",
+            "LX/Pvv;->call()Ljava/lang/Object;",
+            "Lcom/facebook/messaging/filesharing/plugins/entrypoint/FileShareComposerEntrypointImplementation;->A00(LX/HoB;Lcom/facebook/messaging/filesharing/plugins/entrypoint/FileShareComposerEntrypointImplementation;)V",
+        ),
         "share_story" to setOf(
             "LX/PU3;->A9m()V",
             "Lcom/facebook/messaging/sharing/broadcastflow/mutation/loader/plugins/sections/morewaystoshare/hoisted/BroadcastFlowHoistedMoreWaysToShareSectionsLoader;->A01()V",
