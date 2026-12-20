@@ -738,7 +738,7 @@ message_log_ago	%s önce
 message_log_quiet_chats	Bildirim göndermeyen sohbetleri de kaydet
 message_log_quiet_chats_help	Sessize aldığın sohbetlerden ve kısıtladığın sohbetlerden gelen, bildirimsiz mesajları da kaydeder. Kısıtlanmış şifreli sohbetler telefonuna hiçbir şey göndermez, bu yüzden onlar hâlâ yalnızca kişiyi aradığında görünür.
 message_log_notify_unsent	Bir mesaj geri alınınca haber ver
-message_log_notify_unsent_help	Biri kaydın sakladığı bir mesajı geri aldığında, kimin geri aldığını ve mesajda ne yazdığını gösteren bir bildirim çıkar. O sohbetin geri alınan mesajlarını kayıtta görmek için bildirime dokun. Bildirim göndermeyen sohbetler sessiz kalır.
+message_log_notify_unsent_help	Biri kaydın sakladığı bir mesajı geri aldığında, kimin geri aldığını ve mesajda ne yazdığını gösteren bir bildirim çıkar. Kayıt fotoğrafı sakladıysa bildirimde o da görünür. O sohbetin geri alınan mesajlarını kayıtta görmek için bildirime dokun. Bildirim göndermeyen sohbetler sessiz kalır.
 message_log_unsent_channel	Geri alınan mesajlar
 message_log_unsent_notice	%s bir mesajı geri aldı
 message_log_unsent_notice_unknown	Bir mesaj geri alındı

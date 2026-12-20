@@ -738,7 +738,7 @@ message_log_ago	Hace %s
 message_log_quiet_chats	Registrar chats que no notifican
 message_log_quiet_chats_help	También registra mensajes de chats silenciados y de chats que restringiste, sin notificación. Los chats cifrados restringidos no envían nada a tu teléfono, así que esos solo aparecen cuando buscas a la persona.
 message_log_notify_unsent	Avisarme cuando se anule un mensaje
-message_log_notify_unsent_help	Muestra una notificación cuando alguien anula un mensaje que el registro guardó, con quién lo anuló y qué decía. Tócala para ver los mensajes anulados de ese chat en el registro. Los chats que no notifican siguen en silencio.
+message_log_notify_unsent_help	Muestra una notificación cuando alguien anula un mensaje que el registro guardó, con quién lo anuló y qué decía. Si el registro guardó la foto, también aparece en la notificación. Tócala para ver los mensajes anulados de ese chat en el registro. Los chats que no notifican siguen en silencio.
 message_log_unsent_channel	Mensajes anulados
 message_log_unsent_notice	%s anuló un mensaje
 message_log_unsent_notice_unknown	Se anuló un mensaje

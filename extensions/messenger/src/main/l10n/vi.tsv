@@ -738,7 +738,7 @@ message_log_ago	Cách đây %s
 message_log_quiet_chats	Ghi lại các đoạn chat không thông báo
 message_log_quiet_chats_help	Ghi lại cả tin nhắn từ các đoạn chat đã tắt thông báo và các đoạn chat bạn đã hạn chế, mà không báo cho bạn. Đoạn chat mã hóa bạn đã hạn chế không gửi gì đến điện thoại, nên chỉ thấy được khi bạn tìm tên người đó.
 message_log_notify_unsent	Báo khi có tin nhắn bị thu hồi
-message_log_notify_unsent_help	Hiện thông báo khi ai đó thu hồi một tin nhắn mà nhật ký đã giữ, kèm tên người thu hồi và nội dung tin. Chạm vào để xem các tin đã thu hồi của đoạn chat đó trong nhật ký. Các đoạn chat không thông báo thì vẫn im lặng.
+message_log_notify_unsent_help	Hiện thông báo khi ai đó thu hồi một tin nhắn mà nhật ký đã giữ, kèm tên người thu hồi và nội dung tin. Nếu nhật ký đã giữ ảnh thì ảnh cũng hiện trong thông báo. Chạm vào để xem các tin đã thu hồi của đoạn chat đó trong nhật ký. Các đoạn chat không thông báo thì vẫn im lặng.
 message_log_unsent_channel	Tin nhắn bị thu hồi
 message_log_unsent_notice	%s đã thu hồi một tin nhắn
 message_log_unsent_notice_unknown	Một tin nhắn đã bị thu hồi

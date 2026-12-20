@@ -10,10 +10,18 @@ import android.widget.TextView;
 /**
  * The App tab's update check: the latest GitHub release, compared with this build and shown under About while Check for
  * updates is on. One per settings page, kept across a rebuild of the App tab so a rebuild still cancels the check before it.
+ *
+ * <p>This is HOANGGLEEE's own line of builds on HushMessenger's releases, so the check asks that project. A build is
+ * tagged v0.32.0-m16 and calls itself 0.32.0+m16: the sixteenth build on 0.32.0 ({@link #compareBuilds}).
  */
 final class UpdateCheck {
+    /** The GitHub project whose releases this build follows. */
+    static final String RELEASES_PROJECT = "HOANGGLEEE/Messenger1";
+    private static final String RELEASE_PAGES = "https://github.com/" + RELEASES_PROJECT + "/releases/tag/";
     /** Where the update check asks, and how long it waits. Tests point these at a local server. */
-    static String releasesUrl = "https://api.github.com/repos/SysAdminDoc/HushMessenger/releases/latest";
+    static String releasesUrl = "https://api.github.com/repos/" + RELEASES_PROJECT + "/releases/latest";
+    /** A build's number on its release: the tag's "-m16" or the version's "+m16". */
+    private static final java.util.regex.Pattern OWN_BUILD = java.util.regex.Pattern.compile("(.*?)[-+]m([0-9]{1,9})");
     static int updateTimeoutMillis = 5000;
     static java.util.function.LongSupplier updateClock = System::currentTimeMillis;
     private static final Object UPDATE_CACHE_LOCK = new Object();
@@ -53,6 +61,30 @@ final class UpdateCheck {
         return Integer.compare(x.length, y.length);
     }
 
+    /**
+     * Compares two of this project's builds: by the release they're built on ({@link #compareVersions}), then by their
+     * build number, so v0.32.0-m16 is newer than 0.32.0+m15 and a release with no number is its own build 0.
+     */
+    static int compareBuilds(String a, String b) {
+        String[] left = ownBuild(a), right = ownBuild(b);
+        int release = compareVersions(left[0], right[0]);
+        return release != 0 ? release : Integer.compare(Integer.parseInt(left[1]), Integer.parseInt(right[1]));
+    }
+
+    /** The release a build is on and its number there: "v0.32.0-m16" and "0.32.0+m16" are both {"0.32.0", "16"}. */
+    private static String[] ownBuild(String version) {
+        String plain = version.trim().replaceFirst("^v", "");
+        java.util.regex.Matcher build = OWN_BUILD.matcher(plain);
+        return build.matches() ? new String[] {build.group(1), build.group(2)} : new String[] {plain, "0"};
+    }
+
+    /** A release's version the way its build names itself: the tag v0.32.0-m16 is 0.32.0+m16. */
+    static String buildName(String version) {
+        String plain = version.trim().replaceFirst("^v", "");
+        java.util.regex.Matcher build = OWN_BUILD.matcher(plain);
+        return build.matches() ? build.group(1) + "+m" + Integer.parseInt(build.group(2)) : plain;
+    }
+
     private static java.math.BigInteger versionPart(String[] parts, int index) {
         return index < parts.length && parts[index].matches("[0-9]+") ? new java.math.BigInteger(parts[index]) : java.math.BigInteger.ZERO;
     }
@@ -60,13 +92,13 @@ final class UpdateCheck {
     /** The release page to offer, or "" when the response points anywhere but this project's releases. */
     static String releasePage(String htmlUrl) {
         // A plain tag page only, so "../" or an encoded path can't walk out of this project.
-        return htmlUrl.matches("https://github\\.com/SysAdminDoc/HushMessenger/releases/tag/[0-9A-Za-z._+-]+")
+        return htmlUrl.startsWith(RELEASE_PAGES) && htmlUrl.substring(RELEASE_PAGES.length()).matches("[0-9A-Za-z._+-]+")
             && !htmlUrl.contains("..") ? htmlUrl : "";
     }
 
     static String releasePage(String htmlUrl, String tag) {
         return ReleaseCheck.validTag(tag) && !releasePage(htmlUrl).isEmpty()
-            && htmlUrl.equals("https://github.com/SysAdminDoc/HushMessenger/releases/tag/" + tag) ? htmlUrl : "";
+            && htmlUrl.equals(RELEASE_PAGES + tag) ? htmlUrl : "";
     }
 
     /** The status line and Check now button under the Check for updates switch, built again with the App tab. */
@@ -121,8 +153,8 @@ final class UpdateCheck {
     private void showRelease(long generation, ReleaseCheck release) {
         page.runOnUiThread(() -> {
             if (!currentUpdate(generation)) return;
-            String latest = release.version();
-            int comparison = compareVersions(latest, BuildConfig.VERSION_NAME);
+            String latest = buildName(release.version());
+            int comparison = compareBuilds(latest, BuildConfig.VERSION_NAME);
             updateStatus.setTextColor(comparison > 0 ? page.ui.accent : page.ui.muted);
             if (comparison > 0) {
                 updateStatus.setText(page.text.get("update_available", latest));

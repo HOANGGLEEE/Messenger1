@@ -4,6 +4,7 @@ import android.app.Application;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.service.notification.StatusBarNotification;
 import org.junit.After;
 import org.junit.Before;
@@ -12,6 +13,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -122,6 +124,102 @@ public class MessageLogNoticeTest {
         manager.cancelAll();
         assertTrue(MessageLog.markNow("mid.2", THREAD, null));
         assertEquals(text.get("message_log_no_text"), body(only()));
+    }
+
+    private static byte[] png(int width, int height) {
+        Bitmap pixels = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        try {
+            pixels.eraseColor(0xFF2266AA);
+            java.io.ByteArrayOutputStream file = new java.io.ByteArrayOutputStream();
+            assertTrue(pixels.compress(Bitmap.CompressFormat.PNG, 100, file));
+            return file.toByteArray();
+        } finally { pixels.recycle(); }
+    }
+
+    /** Keeps [file] for message [id] the way the log does, and returns the name it's under. */
+    private String kept(String id, byte[] file) throws Exception {
+        String name = MessageLog.digest(THREAD + '\u0000' + id);
+        assertTrue(MessageLogMedia.put(app, name, file, () -> { }));
+        return name;
+    }
+
+    private static MessageLog.Entry photo(String id, String media, String type) {
+        return new MessageLog.Entry(System.currentTimeMillis(), THREAD, "", "Ana", "", id, false, true, media, type);
+    }
+
+    private static MessageLog.Entry logged(String id) {
+        for (MessageLog.Entry entry : MessageLog.entries()) if (id.equals(entry.id)) return entry;
+        throw new AssertionError("Nothing logged as " + id);
+    }
+
+    private static Bitmap shownPhoto(Notification notice) {
+        assertEquals(Notification.BigPictureStyle.class.getName(), notice.extras.getString(Notification.EXTRA_TEMPLATE));
+        Bitmap shown = notice.extras.getParcelable(Notification.EXTRA_PICTURE);
+        assertNotNull(shown);
+        return shown;
+    }
+
+    @Test @Config(sdk = 36) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void anUnsentPhotoIsShownInItsNotice() throws Exception {
+        stored(photo("mid.1", kept("mid.1", png(3000, 1500)), ""));
+        assertTrue(MessageLog.markNow("mid.1", THREAD, null));
+        // Handed over decoded small, in the photo's own shape.
+        Bitmap handed = MessageLogNotice.photo(app, logged("mid.1"));
+        assertEquals(750, handed.getWidth());
+        assertEquals(375, handed.getHeight());
+        Notification notice = only();
+        // Android fits it to a notification itself, and it's still that photo.
+        Bitmap shown = shownPhoto(notice);
+        assertTrue(shown.getWidth() + " wide", shown.getWidth() > 100 && shown.getWidth() <= handed.getWidth());
+        assertEquals(2.0, (double) shown.getWidth() / shown.getHeight(), 0.02);
+        assertEquals(0xFF2266AA, shown.getPixel(shown.getWidth() / 2, shown.getHeight() / 2));
+        // Beside the words while the notice is closed, and the words still say what it was.
+        assertNotNull(notice.getLargeIcon());
+        assertEquals(text.get("message_log_attachment"), body(notice));
+        assertEquals(text.get("message_log_attachment"), String.valueOf(notice.extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)));
+        assertEquals(text.get("message_log_unsent_notice", "Ana"), title(notice));
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    @Test @Config(sdk = 36) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aTallPhotoAndAnAlbumStaySmallEnoughToHandOver() throws Exception {
+        String tall = kept("mid.1", png(600, 3000)), wide = kept("mid.2", png(800, 400)), second = kept("mid.2b", png(400, 800));
+        stored(photo("mid.1", tall, ""), photo("mid.2", wide + MessageLog.MEDIA_SEPARATOR + second, ""));
+        // A width alone would leave a tall photo five times as long.
+        Bitmap handed = MessageLogNotice.photo(app, logged("mid.1"));
+        assertEquals(MessageLogNotice.MAX_PHOTO_PX, handed.getHeight());
+        assertEquals(MessageLogNotice.MAX_PHOTO_PX / 5, handed.getWidth(), 1);
+        assertTrue(MessageLog.markNow("mid.1", THREAD, null));
+        Bitmap shown = shownPhoto(only());
+        assertEquals(0.2, (double) shown.getWidth() / shown.getHeight(), 0.02);
+        manager.cancelAll();
+        // An album shows its first photo.
+        handed = MessageLogNotice.photo(app, logged("mid.2"));
+        assertEquals(800, handed.getWidth());
+        assertEquals(400, handed.getHeight());
+        assertTrue(MessageLog.markNow("mid.2", THREAD, null));
+        shown = shownPhoto(only());
+        assertEquals(2.0, (double) shown.getWidth() / shown.getHeight(), 0.02);
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    @Test @Config(sdk = 36) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void withoutAPhotoToShowTheNoticeIsStillSaidInWords() throws Exception {
+        String gone = MessageLog.digest(THREAD + '\u0000' + "mid.3");
+        stored(
+            // A voice message, a file that isn't a picture, and a photo whose file is gone.
+            photo("mid.1", kept("mid.1", png(40, 40)), MessageLogAttachment.AUDIO),
+            photo("mid.2", kept("mid.2", new byte[] {9, 9, 9, 9}), ""),
+            photo("mid.3", gone, ""));
+        for (String id : new String[] {"mid.1", "mid.2", "mid.3"}) {
+            assertTrue(id, MessageLog.markNow(id, THREAD, null));
+            Notification notice = only();
+            assertEquals(id, Notification.BigTextStyle.class.getName(), notice.extras.getString(Notification.EXTRA_TEMPLATE));
+            assertNull(id, notice.getLargeIcon());
+            assertNull(id, notice.extras.getParcelable(Notification.EXTRA_PICTURE));
+            manager.cancelAll();
+        }
+        assertTrue(Settings.hookErrors.isEmpty());
     }
 
     @Test public void eachUnsentMessageGetsItsOwnNoticeAndOnlyOnce() throws Exception {

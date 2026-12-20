@@ -830,7 +830,7 @@ final class SettingsText {
         ENGLISH.put("message_log_quiet_chats", "Log chats that don't notify");
         ENGLISH.put("message_log_quiet_chats_help", "Also logs messages from muted chats and from chats you restricted, with no notification. Restricted encrypted chats send your phone nothing, so those still only show up when you search for the person.");
         ENGLISH.put("message_log_notify_unsent", "Tell me when a message is unsent");
-        ENGLISH.put("message_log_notify_unsent_help", "Shows a notification when someone unsends a message the log kept, with who unsent it and what it said. Tap it to see that chat's unsent messages in the log. Chats that don't notify stay quiet.");
+        ENGLISH.put("message_log_notify_unsent_help", "Shows a notification when someone unsends a message the log kept, with who unsent it and what it said. A photo the log kept shows in it too. Tap it to see that chat's unsent messages in the log. Chats that don't notify stay quiet.");
         ENGLISH.put("message_log_unsent_channel", "Unsent messages");
         ENGLISH.put("message_log_unsent_notice", "%s unsent a message");
         ENGLISH.put("message_log_unsent_notice_unknown", "A message was unsent");

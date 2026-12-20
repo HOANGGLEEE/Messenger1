@@ -28,7 +28,7 @@ import static org.junit.Assert.*;
 @Config(sdk = {28, 35, 36})
 public class UpdateCheckTest {
     private static final String DEFAULT_URL = UpdateCheck.releasesUrl;
-    private static final String RELEASE_PAGE = "https://github.com/SysAdminDoc/HushMessenger/releases/tag/v99.0.0";
+    private static final String RELEASE_PAGE = "https://github.com/HOANGGLEEE/Messenger1/releases/tag/v99.0.0";
 
     private interface Reply { void send(OutputStream out) throws IOException; }
 
@@ -86,16 +86,46 @@ public class UpdateCheckTest {
         assertTrue(UpdateCheck.compareVersions("2147483648.0.0", "2147483647.0.0") > 0);
     }
 
+    @Test public void buildsCompareByTheirReleaseThenTheirNumber() {
+        assertTrue(UpdateCheck.compareBuilds("v0.32.0-m16", "0.32.0+m15") > 0);
+        assertEquals(0, UpdateCheck.compareBuilds("v0.32.0-m15", "0.32.0+m15"));
+        assertTrue(UpdateCheck.compareBuilds("v0.32.0-m9", "0.32.0+m15") < 0);
+        assertTrue(UpdateCheck.compareBuilds("v0.32.0-m100", "0.32.0+m99") > 0);
+        // A build on a later release is newer whatever its number, and a release is its own build 0.
+        assertTrue(UpdateCheck.compareBuilds("v0.33.0-m1", "0.32.0+m15") > 0);
+        assertTrue(UpdateCheck.compareBuilds("v0.33.0", "0.32.0+m15") > 0);
+        assertTrue(UpdateCheck.compareBuilds("v0.32.0", "0.32.0+m15") < 0);
+        assertTrue(UpdateCheck.compareBuilds("v0.32.0-m1", "0.32.0") > 0);
+        assertTrue(UpdateCheck.compareBuilds("v0.21.0", "0.32.0+m1") < 0);
+        assertEquals(0, UpdateCheck.compareBuilds("v0.32.0", "0.32.0"));
+        // Anything else after the release is still a pre-release of it.
+        assertTrue(UpdateCheck.compareBuilds("v0.33.0-dev.1", "0.33.0") < 0);
+        assertEquals("0.32.0+m16", UpdateCheck.buildName("0.32.0-m16"));
+        assertEquals("0.32.0+m16", UpdateCheck.buildName("v0.32.0+m16"));
+        assertEquals("0.33.0", UpdateCheck.buildName("v0.33.0"));
+        assertEquals("0.33.0-dev.1", UpdateCheck.buildName("0.33.0-dev.1"));
+    }
+
+    @Test public void aLaterBuildOnTheSameReleaseIsOfferedByItsName() throws Exception {
+        String release = BuildConfig.VERSION_NAME.split("\\+", 2)[0], tag = "v" + release + "-m9999";
+        reply = json(200, release(tag, page(tag)));
+        View root = openWithCheckOn();
+        assertEquals("Version " + release + "+m9999 is available", awaitStatus(root).getText().toString());
+        assertNotNull(root.findViewWithTag("update_release"));
+    }
+
     @Test public void onlyThisProjectsReleasePagesAreOffered() {
         assertEquals(RELEASE_PAGE, UpdateCheck.releasePage(RELEASE_PAGE));
         assertEquals("", UpdateCheck.releasePage("https://github.com/someone/else/releases/tag/v99.0.0"));
-        assertEquals("", UpdateCheck.releasePage("https://github.com/SysAdminDoc/HushMessenger.evil/releases/x"));
-        assertEquals("", UpdateCheck.releasePage("http://github.com/SysAdminDoc/HushMessenger/releases/tag/v1"));
-        assertEquals("", UpdateCheck.releasePage("https://github.com/SysAdminDoc/HushMessenger/releases/../../../evil/x"));
-        assertEquals("", UpdateCheck.releasePage("https://github.com/SysAdminDoc/HushMessenger/releases/tag/%2e%2e/x"));
-        assertEquals("", UpdateCheck.releasePage("https://github.com/SysAdminDoc/HushMessenger/releases/tag/.."));
-        assertEquals("", UpdateCheck.releasePage("https://github.com/SysAdminDoc/HushMessenger/releases/tag/v1?x=https://evil"));
-        assertEquals("", UpdateCheck.releasePage("https://github.com.evil/SysAdminDoc/HushMessenger/releases/tag/v1"));
+        // The project these builds are made from has releases of its own, which aren't this line's.
+        assertEquals("", UpdateCheck.releasePage("https://github.com/SysAdminDoc/HushMessenger/releases/tag/v99.0.0"));
+        assertEquals("", UpdateCheck.releasePage("https://github.com/HOANGGLEEE/Messenger1.evil/releases/x"));
+        assertEquals("", UpdateCheck.releasePage("http://github.com/HOANGGLEEE/Messenger1/releases/tag/v1"));
+        assertEquals("", UpdateCheck.releasePage("https://github.com/HOANGGLEEE/Messenger1/releases/../../../evil/x"));
+        assertEquals("", UpdateCheck.releasePage("https://github.com/HOANGGLEEE/Messenger1/releases/tag/%2e%2e/x"));
+        assertEquals("", UpdateCheck.releasePage("https://github.com/HOANGGLEEE/Messenger1/releases/tag/.."));
+        assertEquals("", UpdateCheck.releasePage("https://github.com/HOANGGLEEE/Messenger1/releases/tag/v1?x=https://evil"));
+        assertEquals("", UpdateCheck.releasePage("https://github.com.evil/HOANGGLEEE/Messenger1/releases/tag/v1"));
         assertEquals("", UpdateCheck.releasePage(""));
     }
 
@@ -645,7 +675,7 @@ public class UpdateCheckTest {
         } finally { RuntimeEnvironment.setFontScale(1f); }
     }
 
-    private static String page(String tag) { return "https://github.com/SysAdminDoc/HushMessenger/releases/tag/" + tag; }
+    private static String page(String tag) { return "https://github.com/HOANGGLEEE/Messenger1/releases/tag/" + tag; }
     private String cache(String etag, long time) { return "1\n" + UpdateCheck.releasesUrl + "\nv99.0.0\n" + RELEASE_PAGE + "\n" + etag + "\n" + time; }
 
     private static TextView awaitStatus(View root) throws InterruptedException {
@@ -661,7 +691,7 @@ public class UpdateCheckTest {
     }
 
     private static String release(String tag, String page) {
-        return "{\"html_url\":\"" + page + "\",\"tag_name\":\"" + tag + "\",\"author\":{\"html_url\":\"https://github.com/SysAdminDoc\"}}";
+        return "{\"html_url\":\"" + page + "\",\"tag_name\":\"" + tag + "\",\"author\":{\"html_url\":\"https://github.com/HOANGGLEEE\"}}";
     }
 
     /** Reads the request headers, then lets the test's reply answer, and closes the connection. */

@@ -738,7 +738,7 @@ message_log_ago	%s fa
 message_log_quiet_chats	Registra le chat che non notificano
 message_log_quiet_chats_help	Registra anche i messaggi delle chat silenziate e di quelle che hai limitato, senza notifica. Le chat crittografate limitate non mandano niente al telefono, quindi compaiono solo quando cerchi la persona.
 message_log_notify_unsent	Avvisami quando un messaggio viene annullato
-message_log_notify_unsent_help	Mostra una notifica quando qualcuno annulla un messaggio che il registro ha conservato, con chi l'ha annullato e cosa diceva. Toccala per vedere nel registro i messaggi annullati di quella chat. Le chat che non notificano restano in silenzio.
+message_log_notify_unsent_help	Mostra una notifica quando qualcuno annulla un messaggio che il registro ha conservato, con chi l'ha annullato e cosa diceva. Se il registro ha conservato la foto, compare anche nella notifica. Toccala per vedere nel registro i messaggi annullati di quella chat. Le chat che non notificano restano in silenzio.
 message_log_unsent_channel	Messaggi annullati
 message_log_unsent_notice	%s ha annullato un messaggio
 message_log_unsent_notice_unknown	Un messaggio è stato annullato

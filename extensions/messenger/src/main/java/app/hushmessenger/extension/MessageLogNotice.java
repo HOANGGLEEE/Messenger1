@@ -9,12 +9,15 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.os.Build;
+import java.util.List;
 
 /**
  * Says so when a message the log kept is unsent, with Tell me when a message is unsent on. Messenger takes an unsent
  * message off its own notification without a word, so the only sign of it was the mark in the log. The notice names who
- * unsent it and shows what it said, and a tap opens the log on that chat's unsent messages.
+ * unsent it and shows what it said, with the photo when the log kept one, and a tap opens the log on that chat's unsent
+ * messages.
  */
 final class MessageLogNotice {
     private MessageLogNotice() {}
@@ -23,6 +26,8 @@ final class MessageLogNotice {
     static final String CHANNEL = "hush_unsent_messages";
     /** Every notice carries this tag, with its message's id for a number, so each message gets its own. */
     static final String TAG = "hush_unsent";
+    /** The longest side of the photo a notice carries. Android shows it smaller still, so more would only be more to hand over. */
+    static final int MAX_PHOTO_PX = 1024;
 
     /** Whether notices are asked for: the log on and usable, and the switch under it on. */
     static boolean wanted() {
@@ -62,22 +67,48 @@ final class MessageLogNotice {
             manager.createNotificationChannel(new NotificationChannel(CHANNEL, text.get("message_log_unsent_channel"),
                 NotificationManager.IMPORTANCE_DEFAULT));
             String body = !entry.text.isEmpty() ? entry.text : text.get(entry.attachment ? "message_log_attachment" : "message_log_no_text");
-            manager.notify(TAG, entry.id.isEmpty() ? (int) entry.time : entry.id.hashCode(), new Notification.Builder(context, CHANNEL)
+            Notification.Builder notice = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
                 .setContentTitle(title(text, entry, names))
                 .setContentText(body)
-                .setStyle(new Notification.BigTextStyle().bigText(body))
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
                 .setLocalOnly(true)
                 .setShowWhen(true)
                 .setContentIntent(PendingIntent.getActivity(context, entry.thread.hashCode(), opens(context, entry.thread),
-                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
-                .build());
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+            Bitmap photo = photo(context, entry);
+            if (photo == null) notice.setStyle(new Notification.BigTextStyle().bigText(body));
+            // Small beside the words while the notice is closed, and the whole photo once it's pulled open.
+            else notice.setLargeIcon(photo).setStyle(new Notification.BigPictureStyle().bigPicture(photo)
+                .bigLargeIcon((Bitmap) null).setSummaryText(body));
+            manager.notify(TAG, entry.id.isEmpty() ? (int) entry.time : entry.id.hashCode(), notice.build());
             Settings.activeAt.put(MessageLog.KEY, System.currentTimeMillis());
         } catch (RuntimeException error) {
             // The log's own mark is there all the same.
             Settings.hookFailedPrivately(MessageLog.KEY, "Couldn't say a message was unsent", error);
+        }
+    }
+
+    /**
+     * The photo the log kept for [entry], the first of an album, no bigger than {@link #MAX_PHOTO_PX} a side. Null when
+     * it kept none, kept a voice message or a video, or the photo can't be read, and the notice then goes out as words.
+     */
+    static Bitmap photo(Context context, MessageLog.Entry entry) {
+        try {
+            if (!entry.mediaType.isEmpty()) return null;
+            List<String> kept = entry.mediaNames();
+            if (kept.isEmpty()) return null;
+            Bitmap photo = MessageLogMedia.picture(context, kept.get(0), MAX_PHOTO_PX / 2);
+            if (photo == null) return null;
+            int longest = Math.max(photo.getWidth(), photo.getHeight());
+            if (longest <= MAX_PHOTO_PX) return photo;
+            // A tall photo is still too long after it's decoded to a width.
+            float scale = (float) MAX_PHOTO_PX / longest;
+            return Bitmap.createScaledBitmap(photo, Math.max(1, Math.round(photo.getWidth() * scale)),
+                Math.max(1, Math.round(photo.getHeight() * scale)), true);
+        } catch (Exception | OutOfMemoryError unreadable) {
+            return null;
         }
     }
 

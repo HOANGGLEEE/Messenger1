@@ -738,7 +738,7 @@ message_log_ago	%s前
 message_log_quiet_chats	記錄不會通知的聊天室
 message_log_quiet_chats_help	也會記錄已關閉通知和你已限制的聊天室訊息，但不會通知你。你已限制的加密聊天室不會傳送任何內容到手機，所以只能搜尋對方名字來查看。
 message_log_notify_unsent	訊息被收回時通知我
-message_log_notify_unsent_help	有人收回記錄已保存的訊息時顯示通知，包含收回的人和訊息內容。點一下即可在記錄中查看該聊天室已收回的訊息。不會通知的聊天室仍保持安靜。
+message_log_notify_unsent_help	有人收回記錄已保存的訊息時顯示通知，包含收回的人和訊息內容。如果記錄保存了相片，通知中也會顯示相片。點一下即可在記錄中查看該聊天室已收回的訊息。不會通知的聊天室仍保持安靜。
 message_log_unsent_channel	已收回的訊息
 message_log_unsent_notice	%s 收回了一則訊息
 message_log_unsent_notice_unknown	有一則訊息被收回
