@@ -8,15 +8,16 @@ import android.view.Surface;
 import java.io.IOException;
 
 /**
- * Plays a voice clip or a video the message log kept ({@link MessageLogAttachment}). The file is opened from its sealed copy
- * into memory and played from there, so nothing is written out in the clear. One plays at a time: starting another stops the
- * one before it, and so does closing the log's sheet.
+ * Plays a voice clip or a video the message log kept ({@link MessageLogAttachment}). The player reads it from its sealed
+ * copy, opened a part at a time in memory, so nothing is written out in the clear and a long video doesn't have to fit.
+ * One plays at a time: starting another stops the one before it, and so does closing the log's sheet.
  */
 final class MessageLogClip {
     private MessageLogClip() {}
 
     /** The clip playing now and the name it was kept under, or null when none is. Guarded by the class. */
     private static MediaPlayer playing;
+    private static MediaDataSource playingFrom;
     private static String playingName;
     /** Told when playback stops, whether it ended on its own or something else started. Guarded by the class. */
     private static Runnable onStop;
@@ -41,21 +42,21 @@ final class MessageLogClip {
      */
     static boolean play(Context context, String name, Surface surface,
                         java.util.function.BiConsumer<Integer, Integer> sized, Runnable stopped) {
-        byte[] clip;
+        MediaDataSource clip;
         try {
-            clip = MessageLogMedia.open(context, name);
+            clip = MessageLogMedia.source(context, name);
         } catch (Exception unreadable) {
             Settings.hookFailedPrivately(MessageLog.KEY, "Can't open a message's media in the log", unreadable);
             return false;
         }
-        if (clip == null || clip.length == 0) return false;
+        if (clip == null) return false;
         stop();
         MediaPlayer player = new MediaPlayer();
         try {
             player.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(surface == null ? AudioAttributes.CONTENT_TYPE_SPEECH : AudioAttributes.CONTENT_TYPE_MOVIE).build());
             if (surface != null) player.setSurface(surface);
-            player.setDataSource(new Bytes(clip));
+            player.setDataSource(clip);
             player.setOnCompletionListener(done -> stop());
             player.setOnErrorListener((failed, what, extra) -> {
                 stop();
@@ -65,6 +66,7 @@ final class MessageLogClip {
             if (sized != null) sized.accept(player.getVideoWidth(), player.getVideoHeight());
             synchronized (MessageLogClip.class) {
                 playing = player;
+                playingFrom = clip;
                 playingName = name;
                 onStop = stopped;
             }
@@ -72,6 +74,7 @@ final class MessageLogClip {
             return true;
         } catch (Throwable unplayable) {
             player.release();
+            close(clip);
             Settings.hookFailedPrivately(MessageLog.KEY, "Can't play a message's media in the log", unplayable);
             return false;
         }
@@ -80,11 +83,14 @@ final class MessageLogClip {
     /** Stops whatever is playing and tells whoever started it. Safe to call when nothing is. */
     static void stop() {
         MediaPlayer player;
+        MediaDataSource from;
         Runnable told;
         synchronized (MessageLogClip.class) {
             player = playing;
+            from = playingFrom;
             told = onStop;
             playing = null;
+            playingFrom = null;
             playingName = null;
             onStop = null;
         }
@@ -95,25 +101,17 @@ final class MessageLogClip {
                 // Nothing to stop.
             }
             player.release();
+            close(from);
         }
         if (told != null) told.run();
     }
 
-    /** The clip in memory, as a source the player can read. */
-    private static final class Bytes extends MediaDataSource {
-        private final byte[] clip;
-        Bytes(byte[] clip) {
-            this.clip = clip;
+    /** The player closes what it read from as it's released, and closing it twice does nothing. */
+    private static void close(MediaDataSource clip) {
+        try {
+            clip.close();
+        } catch (IOException alreadyGone) {
+            // Nothing was being written to it.
         }
-        @Override public int readAt(long position, byte[] buffer, int offset, int size) throws IOException {
-            if (position < 0 || position >= clip.length) return -1;
-            int read = (int) Math.min(size, clip.length - position);
-            System.arraycopy(clip, (int) position, buffer, offset, read);
-            return read;
-        }
-        @Override public long getSize() {
-            return clip.length;
-        }
-        @Override public void close() {}
     }
 }

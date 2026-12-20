@@ -702,6 +702,9 @@ system_camera_ask_help	Nút máy ảnh hỏi bạn muốn chụp ảnh hay quay 
 gallery_missing	Không tìm thấy ứng dụng thư viện để chọn ảnh.
 gallery_failed	Không thể mở ứng dụng thư viện. Vui lòng thử lại.
 instant_gallery_shutter	Chạm nút chụp để gửi ảnh của bạn.
+instant_crop_hint	Kéo ảnh và chụm hai ngón để chọn phần hiện trong Instant.
+instant_crop_send	Gửi
+instant_crop_cancel	Hủy
 message_log_clear	Xóa nhật ký
 message_log_close	Đóng
 message_log_title	Nhật ký tin nhắn
@@ -734,6 +737,11 @@ message_log_now	Vừa xong
 message_log_ago	Cách đây %s
 message_log_quiet_chats	Ghi lại các đoạn chat không thông báo
 message_log_quiet_chats_help	Ghi lại cả tin nhắn từ các đoạn chat đã tắt thông báo và các đoạn chat bạn đã hạn chế, mà không báo cho bạn. Đoạn chat mã hóa bạn đã hạn chế không gửi gì đến điện thoại, nên chỉ thấy được khi bạn tìm tên người đó.
+message_log_notify_unsent	Báo khi có tin nhắn bị thu hồi
+message_log_notify_unsent_help	Hiện thông báo khi ai đó thu hồi một tin nhắn mà nhật ký đã giữ, kèm tên người thu hồi và nội dung tin. Chạm vào để xem các tin đã thu hồi của đoạn chat đó trong nhật ký. Các đoạn chat không thông báo thì vẫn im lặng.
+message_log_unsent_channel	Tin nhắn bị thu hồi
+message_log_unsent_notice	%s đã thu hồi một tin nhắn
+message_log_unsent_notice_unknown	Một tin nhắn đã bị thu hồi
 message_log_save_expiring	Lưu tin nhắn trước khi bị xóa
 message_log_save_expiring_help	Ngay trước khi nhật ký xóa một tin nhắn, tin nhắn đó được thêm vào một tệp văn bản trong Download/Messenger, mỗi tháng một tệp. Tệp này không được mã hóa nên các ứng dụng đọc được tệp của bạn cũng đọc được nó.
 message_log_search	Tìm tin nhắn và tên
@@ -773,7 +781,7 @@ message_log_photo_saved_file	Đã lưu ảnh.
 message_log_keep_photos	Giữ ảnh ở kích cỡ đầy đủ
 message_log_keep_photos_help	Tải ảnh về ngay khi nó được ghi vào nhật ký, đúng kích cỡ lúc gửi, nên bạn vẫn xem được sau khi người gửi thu hồi. Không bật thì nhật ký chỉ giữ ảnh xem trước nhỏ từ thông báo, và chỉ trong những đoạn chat không được mã hóa đầu cuối. Ảnh chiếm nhiều dung lượng hơn hẳn phần còn lại của nhật ký, và chúng mất đi cùng với tin nhắn của mình.
 message_log_keep_videos	Giữ video
-message_log_keep_videos_help	Tải video về ngay khi nó được ghi vào nhật ký, nên bạn vẫn xem được sau khi người gửi thu hồi. Messenger chỉ tải khi bạn mở video, vì vậy một lần thu hồi trước đó sẽ mang nó đi. Video chiếm nhiều dung lượng nhất trong nhật ký, tối đa 16 MB mỗi cái, và chúng mất đi cùng với tin nhắn của mình.
+message_log_keep_videos_help	Tải video về ngay khi nó được ghi vào nhật ký, kể cả khi dùng dữ liệu di động, nên bạn vẫn xem được sau khi người gửi thu hồi. Messenger chỉ tải khi bạn mở video, vì vậy một lần thu hồi trước đó sẽ mang nó đi. Video chiếm nhiều dung lượng nhất trong nhật ký, tối đa 100 MB mỗi cái, và chúng mất đi cùng với tin nhắn của mình. Tất cả tệp của nhật ký chiếm nhiều nhất một phần mười dung lượng trống của điện thoại và không bao giờ quá 5 GB, tệp cũ nhất bị xóa trước.
 message_log_video_title	Video
 message_log_video_hint	Phát từ bản sao của nhật ký, bản đó vẫn được mã hóa trong điện thoại này.
 message_log_video_play	Phát video
@@ -1108,7 +1116,7 @@ paste_photo.description	Ảnh bạn dán vào phòng chat sẽ vào ô tin nhắ
 send_audio.title	Gửi tệp âm thanh thành tin nhắn thoại
 send_audio.description	Tệp âm thanh bạn gửi bằng File trong menu mà + mở ra trong đoạn chat, chẳng hạn một tệp MP3, được gửi thành tin nhắn thoại để người kia nghe ngay trong đoạn chat thay vì một tệp phải tải về.
 instant_gallery.title	Gửi Instants từ thư viện
-instant_gallery.description	Nhấn giữ nút chụp trong Instants khoảng nửa giây sẽ mở ứng dụng thư viện của điện thoại thay vì chụp ảnh; chạm nhanh vẫn chụp ảnh như thường. Ảnh bạn chọn sẽ được gửi dưới dạng Instant, cắt theo khung hình của camera. Thoát khỏi thư viện mà không chọn thì không có gì được gửi.
+instant_gallery.description	Nhấn giữ nút chụp trong Instants khoảng nửa giây sẽ mở ứng dụng thư viện của điện thoại thay vì chụp ảnh; chạm nhanh vẫn chụp ảnh như thường. Ảnh bạn chọn hiện ra dưới một khung vuông: kéo và chụm hai ngón để chọn phần sẽ gửi làm Instant, rồi chạm Gửi. Thoát ra thì không có gì được gửi.
 view_once_anywhere.title	Cho dùng Xem một lần trong mọi đoạn chat
 view_once_anywhere.description	Thư viện của Messenger chỉ hiện nút Xem một lần trong một số đoạn chat, nên nhóm thì không bao giờ có. Tùy chọn này cho dùng nút đó ở mọi nơi thư viện mở ra. Còn Messenger của người nhận có coi đó là Xem một lần hay không thì vẫn do Meta quyết định.
 external_browser.title	Mở liên kết web trong trình duyệt ngoài

@@ -50,6 +50,8 @@ final class MessageLogSheet {
     static final String OPEN_EXTRA = "hush_open_message_log";
     /** With OPEN_EXTRA, the chat the log opens on, from the Message log row in a chat's long-press menu. */
     static final String THREAD_EXTRA = "hush_message_log_thread";
+    /** With OPEN_EXTRA, the log opens on unsent messages only, from the notice that one was unsent. */
+    static final String UNSENT_EXTRA = "hush_message_log_unsent";
     /** Cards built at a time. A full log is 20,000 of them, and building 500 at once froze the screen for two seconds. */
     static final int MESSAGE_LOG_PAGE = 20;
     /** The All, Direct and Groups buttons, in MessageLogSearch's order. */
@@ -235,6 +237,13 @@ final class MessageLogSheet {
     }
 
     /** The log narrowed to [thread]'s messages, or every chat's when it's null or empty. All chats widens it again. */
+    /** The same, showing only unsent messages when [unsentOnly], the way the Show only unsent chip leaves it. */
+    void showMessageLog(String thread, boolean unsentOnly) {
+        if (messageLogDialog != null) return;
+        messageLogUnsentOnly = unsentOnly;
+        showMessageLog(thread);
+    }
+
     void showMessageLog(String thread) {
         if (messageLogDialog != null) return;
         messageLogThread = thread == null || thread.isEmpty() ? null : thread;

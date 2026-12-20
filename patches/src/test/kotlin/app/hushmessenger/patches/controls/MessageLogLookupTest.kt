@@ -12,6 +12,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.immutable.ImmutableExceptionHandler
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
@@ -78,8 +79,9 @@ class MessageLogLookupTest {
     private fun reference(at: Int, code: List<Instruction>) = (code[at] as ReferenceInstruction).reference.toString()
 
     /**
-     * The row and the address go to the extension right before the return, and both branches that landed on the return
-     * land on the call now, so every way out passes it. Nothing else moves, and a second pass changes nothing.
+     * The row, the address, and the row's number and file token go to the extension right before the return, and both
+     * branches that landed on the return land on that now, so every way out passes it. Nothing else moves, and a second
+     * pass changes nothing.
      */
     @Test fun theAddressMethodHandsTheRowAndItsAddressOverBeforeItReturns() {
         val classes = lookupFetcherFixture()
@@ -93,18 +95,48 @@ class MessageLogLookupTest {
         assertEquals(back, before.branchTarget(16))
         injectControl(MESSAGE_LOG_LOOKUP, mapOf(MESSAGE_LOG_LOOKUP to listOf(method)))
         val code = method.code()
-        assertEquals(before.size + 1, code.size)
+        assertEquals(before.size + 3, code.size)
         assertEquals(before.take(back).map { it.opcode }, code.take(back).map { it.opcode })
-        assertEquals(ENCRYPTED_MEDIA_LOOKED_UP, reference(back, code))
-        val call = code[back] as FiveRegisterInstruction
+        val reads = code.subList(back, back + 2)
+        assertEquals(listOf(Opcode.IGET_OBJECT, Opcode.IGET_OBJECT), reads.map { it.opcode })
+        assertEquals(listOf(0 to 11, 1 to 11), reads.map { (it as TwoRegisterInstruction).registerA to it.registerB })
+        assertEquals(listOf("A09", "A0A").map { "$LOOKUP_ROW->$it:Ljava/lang/String;" }, listOf(reference(back, code), reference(back + 1, code)))
+        assertEquals(ENCRYPTED_FILE_LOOKED_UP, reference(back + 2, code))
+        val call = code[back + 2] as FiveRegisterInstruction
         assertEquals(Opcode.INVOKE_STATIC, call.opcode)
-        assertEquals(listOf(11, 8), listOf(call.registerC, call.registerD).take(call.registerCount))
-        assertEquals(Opcode.RETURN_OBJECT, code[back + 1].opcode)
-        assertEquals(8, (code[back + 1] as OneRegisterInstruction).registerA)
+        assertEquals(listOf(11, 8, 0, 1), listOf(call.registerC, call.registerD, call.registerE, call.registerF).take(call.registerCount))
+        assertEquals(Opcode.RETURN_OBJECT, code[back + 3].opcode)
+        assertEquals(8, (code[back + 3] as OneRegisterInstruction).registerA)
         assertEquals(back, code.branchTarget(13))
         assertEquals(back, code.branchTarget(16))
         injectControl(MESSAGE_LOG_LOOKUP, mapOf(MESSAGE_LOG_LOOKUP to listOf(method)))
         assertEquals(code, method.code())
+    }
+
+    /** A build that reads the number or the token some other way still hands over the row and the address it built. */
+    @Test fun aMethodWhoseFileFieldsCantBeReadHandsOverTheRowAndAddressAlone() {
+        val cases = mapOf(
+            "the token isn't off the row" to ("iget-object v5, p2, $LOOKUP_ROW->A0A:Ljava/lang/String;" to "const-string v5, \"token\""),
+            "the token is off something else" to ("iget-object v5, p2, $LOOKUP_ROW->A0A:Ljava/lang/String;" to "iget-object v5, p1, $LOOKUP_ROW->A0A:Ljava/lang/String;"),
+            "the number isn't parsed" to ("move-result-wide v6" to "move-result-wide v6\nconst-wide/16 v6, 0x1"),
+            "a branch between the reads and the call" to ("sget-object v3, LX/9Nm;->A06:LX/9Nm;\n" to "sget-object v3, LX/9Nm;->A06:LX/9Nm;\niget-object v0, p2, $LOOKUP_ROW->A09:Ljava/lang/String;\niget-object v5, p2, $LOOKUP_ROW->A0A:Ljava/lang/String;\nif-eqz v3, :late\n"),
+        )
+        for ((case, swap) in cases) {
+            assertEquals(1, LOOKUP_ADDRESS_BODY.split(swap.first).size - 1, case)
+            var body = LOOKUP_ADDRESS_BODY.replace(swap.first, swap.second)
+            if (":late" in body) body = body.replace("\niget-object v5, p2, $LOOKUP_ROW->A0A:Ljava/lang/String;\niget-object v0, p2, $LOOKUP_ROW->A09:Ljava/lang/String;\ninvoke-static {v0}", "\n:late\ninvoke-static {v0}")
+            val classes = lookupFetcherFixture(body)
+            assertEquals(1, mirroredControls(classes).getValue(MESSAGE_LOG_LOOKUP).size, case)
+            val method = addressOf(classes)
+            val size = method.code().size
+            injectControl(MESSAGE_LOG_LOOKUP, mapOf(MESSAGE_LOG_LOOKUP to listOf(method)))
+            val code = method.code()
+            assertEquals(size + 1, code.size, case)
+            val back = code.indexOfFirst { it.opcode == Opcode.RETURN_OBJECT }
+            assertEquals(ENCRYPTED_MEDIA_LOOKED_UP, reference(back - 1, code), case)
+            val call = code[back - 1] as FiveRegisterInstruction
+            assertEquals(listOf(11, 8), listOf(call.registerC, call.registerD).take(call.registerCount), case)
+        }
     }
 
     @Test fun anAddressMethodThatIsntShapedLikeTheFetchersIsRefusedBeforeAnyEdit() {
@@ -166,13 +198,13 @@ class MessageLogLookupTest {
             val landings = before.indices.filter { before[it] is OffsetInstruction && before.branchTarget(it) in returns }
             method.injectMessageLogLookup()
             val after = method.code()
-            assertEquals(before.size + returns.size, after.size, code)
-            val calls = after.indices.filter { (after[it] as? ReferenceInstruction)?.reference?.toString() == ENCRYPTED_MEDIA_LOOKED_UP }
+            assertEquals(before.size + 3 * returns.size, after.size, code)
+            val calls = after.indices.filter { (after[it] as? ReferenceInstruction)?.reference?.toString() == ENCRYPTED_FILE_LOOKED_UP }
             assertEquals(returns.size, calls.size, code)
             for (at in calls) assertEquals(Opcode.RETURN_OBJECT, after[at + 1].opcode, code)
-            // Every branch that landed on a return lands on the call in front of it.
-            // Each call moved what came after it on by one.
-            for (at in landings) assertTrue(after.branchTarget(at + returns.count { it < at }) in calls, "$code: the branch at $at")
+            // Every branch that landed on a return lands on the two reads and the call in front of it.
+            // Those moved what came after them on by three.
+            for (at in landings) assertTrue(after.branchTarget(at + 3 * returns.count { it < at }) + 2 in calls, "$code: the branch at $at")
         }
     }
 }

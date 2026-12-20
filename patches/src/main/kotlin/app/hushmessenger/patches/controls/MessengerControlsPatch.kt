@@ -1063,7 +1063,7 @@ val sendAudioPatch = controlPatch("send_audio", "Send audio files as voice messa
     "An audio file you send with File in a chat's + menu goes out as a voice message the other person plays in the chat.", "Photos and videos", SEND_AUDIO)
 @Suppress("unused")
 val instantGalleryPatch = controlPatch("instant_gallery", "Send Instants from your gallery",
-    "Holding the shutter in Instants for about half a second opens your phone's gallery app instead of taking a photo. A tap still takes one. The photo you pick goes out as the Instant, cut to the camera's shape. Back out of the gallery and nothing is sent.", "Photos and videos",
+    "Holding the shutter in Instants for about half a second opens your phone's gallery app instead of taking a photo. A tap still takes one. The photo you pick shows under a square frame: drag and pinch it to choose what goes out as the Instant, then tap Send. Back out and nothing is sent.", "Photos and videos",
     INSTANT_GALLERY, INSTANT_HOLD, manifest = { addInstantGallery() })
 @Suppress("unused")
 val viewOnceAnywherePatch = controlPatch("view_once_anywhere", "Offer View once in every chat",

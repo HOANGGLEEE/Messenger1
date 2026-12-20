@@ -99,6 +99,8 @@ public final class MessageLog {
     /** A file bigger than this was never written by this log, so it's set aside without reading it. */
     static final long MAX_FILE_BYTES = 8L * 1024 * 1024;
     static final long EXPIRY_DELAY_MS = 30_000;
+    /** How long what a Clear took stays on the phone, sealed, with its keys in memory. Its Undo is over well before. */
+    static final long TAKEN_MS = 10L * 60 * 1000;
     static final long EXPIRY_PERIOD_MS = 6L * 60 * 60 * 1000;
     /** How long a capture waits for its notification before it's written. */
     static final long NAME_DELAY_MS = 2_000;
@@ -121,8 +123,8 @@ public final class MessageLog {
         return thread;
     });
     private static final AtomicBoolean EXPIRY_SCHEDULED = new AtomicBoolean();
-    /** Guards the file and the key. Taken before PENDING whenever both are needed. */
-    private static final Object LOCK = new Object();
+    /** Guards the files and the keys. Taken before PENDING whenever both are needed. */
+    static final Object LOCK = new Object();
     /** Messages captured but not yet written, oldest first. Guarded by itself. */
     private static final ArrayDeque<Entry> PENDING = new ArrayDeque<>();
     private static boolean drainScheduled;
@@ -486,35 +488,51 @@ public final class MessageLog {
      */
     static void markUnsent(String id) {
         if (id == null || id.isEmpty()) return;
-        String[] shown = null;
+        ChatNotifications.Line shown = null;
         try {
-            shown = ChatNotifications.showing(Settings.appContext, id);
+            shown = ChatNotifications.line(Settings.appContext, id);
         } catch (RuntimeException unreadable) {
             // The id alone can still find it.
         }
-        String thread = shown == null ? null : clip(shown[0], MAX_THREAD_CHARS);
-        String text = shown == null ? null : clip(shown[1], MAX_TEXT_CHARS);
+        boolean said = shown != null && shown.text != null;
+        String thread = said ? clip(shown.shown.getTag(), MAX_THREAD_CHARS) : null;
+        String text = said ? clip(shown.text, MAX_TEXT_CHARS) : null;
+        // Who sent it, for the notice of a message that hasn't been named yet. The notification is on its way out.
+        String[] names = MessageLogNotice.names(shown);
         String clipped = clip(id, MAX_ID_CHARS);
-        WRITER.execute(() -> markNow(clipped, thread, text));
+        WRITER.execute(() -> markNow(clipped, thread, text, names));
     }
 
     /** Marks the message on the calling thread. Tests use it to skip the background thread. Returns whether it found one. */
     static boolean markNow(String id, String thread, String text) {
+        return markNow(id, thread, text, null);
+    }
+
+    /** {@link #markNow} that also says so ({@link MessageLogNotice}), with [names] for a message not named yet. */
+    static boolean markNow(String id, String thread, String text, String[] names) {
+        Entry[] marked = new Entry[1];
+        boolean found = mark(id, thread, text, marked);
+        // Said outside the log's lock, which a notification has no business holding.
+        if (found) MessageLogNotice.unsent(Settings.appContext, marked[0], names);
+        return found;
+    }
+
+    private static boolean mark(String id, String thread, String text, Entry[] marked) {
         synchronized (LOCK) {
             synchronized (PENDING) {
                 List<Entry> queued = new ArrayList<>(PENDING);
-                Boolean marked = markIn(queued, id, thread, text);
-                if (marked != null) {
+                Boolean found = markIn(queued, id, thread, text, marked);
+                if (found != null) {
                     PENDING.clear();
                     PENDING.addAll(queued);
-                    return marked;
+                    return found;
                 }
             }
             Context context = Settings.appContext;
             if (context == null) return false;
             try {
                 List<Entry> entries = load(context);
-                if (!Boolean.TRUE.equals(markIn(entries, id, thread, text))) return false;
+                if (!Boolean.TRUE.equals(markIn(entries, id, thread, text, marked))) return false;
                 save(context, entries);
                 Settings.activeAt.put(KEY, System.currentTimeMillis());
                 return true;
@@ -528,9 +546,10 @@ public final class MessageLog {
     /**
      * Marks the message in [entries]: true when it marked one, false when the message was already marked, null when
      * it isn't there. Only the newest entry with the same chat and text can stand in for it, marked or not, so a second
-     * call for one unsend never marks an older message that happens to say the same thing.
+     * call for one unsend never marks an older message that happens to say the same thing. The one it marked goes in
+     * [marked].
      */
-    private static Boolean markIn(List<Entry> entries, String id, String thread, String text) {
+    private static Boolean markIn(List<Entry> entries, String id, String thread, String text, Entry[] marked) {
         int found = -1;
         for (int i = entries.size() - 1; i >= 0 && found < 0; i--) if (id.equals(entries.get(i).id)) found = i;
         for (int i = entries.size() - 1; i >= 0 && found < 0 && thread != null && text != null; i--) {
@@ -541,7 +560,8 @@ public final class MessageLog {
         if (entries.get(found).unsent) return false;
         // The chat's row may have no words of its own to show as unsent, as a photo's doesn't.
         Settings.keepLoggedWords(id, entries.get(found).text);
-        entries.set(found, entries.get(found).markedUnsent());
+        marked[0] = entries.get(found).markedUnsent();
+        entries.set(found, marked[0]);
         return true;
     }
 
@@ -921,6 +941,7 @@ public final class MessageLog {
         if (context == null) return;
         try {
             synchronized (LOCK) {
+                MessageLogMedia.sweep(context);
                 if (!new File(context.getFilesDir(), FILE).exists()) return;
                 List<Entry> entries = load(context);
                 if (expire(context, entries, System.currentTimeMillis()) || repairedOnRead) save(context, entries);
@@ -936,21 +957,28 @@ public final class MessageLog {
      * more. Settings calls this at startup then, so the log doesn't outlive the control. Returns the clear, or null.
      */
     static java.util.concurrent.Future<?> dropLeftovers(Context context) {
-        for (String name : FILES) {
-            if (new File(context.getFilesDir(), name).exists()) return WRITER.submit(() -> { clear(); });
+        for (String[] names : new String[][] {FILES, MEDIA}) {
+            for (String name : names) {
+                if (new File(context.getFilesDir(), name).exists()) return WRITER.submit(() -> { clear(); });
+            }
         }
         return null;
     }
 
     /** Everything the log writes into Messenger's files folder. */
-    private static final String[] FILES = {FILE, FILE + ".tmp", DAMAGED, NAMES, NAMES + ".tmp", MessageLogMedia.DIR, MessageLogFaces.DIR};
+    private static final String[] FILES = {FILE, FILE + ".tmp", DAMAGED, NAMES, NAMES + ".tmp", MessageLogMedia.KEYS + ".tmp"};
+    /** Where its messages' files and faces are, which {@link MessageLogMedia} and {@link MessageLogFaces} delete themselves. */
+    private static final String[] MEDIA = {MessageLogMedia.DIR, MessageLogMedia.KEYS, MessageLogMedia.INCOMING, MessageLogMedia.TAKEN, MessageLogFaces.DIR};
 
     /** Deletes the file, anything set aside and the key, and drops messages still waiting to be written. */
     static boolean clear() {
         return clear(null);
     }
 
-    /** {@link #clear} that adds the messages it drops from the queue to [taken], in the same step as dropping them. */
+    /**
+     * {@link #clear} that adds the messages it drops from the queue to [taken], in the same step as dropping them, and
+     * leaves the files {@link MessageLogMedia#take} set aside where they are.
+     */
     private static boolean clear(List<Entry> taken) {
         Context context = Settings.appContext;
         boolean cleared = context != null;
@@ -965,7 +993,7 @@ public final class MessageLog {
                 NOTED_FACES.clear();
             }
             if (context != null) {
-                if (!MessageLogMedia.deleteAll(context)) cleared = false;
+                if (!MessageLogMedia.deleteAll(context, taken != null)) cleared = false;
                 if (!MessageLogFaces.deleteAll(context)) cleared = false;
                 for (String name : FILES) {
                     File file = new File(context.getFilesDir(), name);
@@ -986,36 +1014,37 @@ public final class MessageLog {
         return cleared;
     }
 
-    /** A clear's outcome, with what it took: the messages oldest first, the chats' names, the pictures and the faces, opened. */
+    /** A clear's outcome, with what it took: the messages oldest first, the chats' names, the files and the faces, opened. */
     static final class Cleared {
         final boolean cleared;
         final List<Entry> removed;
         final Map<String, String> names;
-        final Map<String, byte[]> pictures;
+        final MessageLogMedia.Taken media;
         final Map<String, byte[]> faces;
         Cleared(boolean cleared, List<Entry> removed) {
-            this(cleared, removed, new LinkedHashMap<>(), new LinkedHashMap<>(), new LinkedHashMap<>());
+            this(cleared, removed, new LinkedHashMap<>(), MessageLogMedia.nothing(), new LinkedHashMap<>());
         }
-        Cleared(boolean cleared, List<Entry> removed, Map<String, String> names, Map<String, byte[]> pictures, Map<String, byte[]> faces) {
+        Cleared(boolean cleared, List<Entry> removed, Map<String, String> names, MessageLogMedia.Taken media, Map<String, byte[]> faces) {
             this.cleared = cleared;
             this.removed = removed;
             this.names = names;
-            this.pictures = pictures;
+            this.media = media;
             this.faces = faces;
         }
     }
 
     /**
      * {@link #clear} that hands back what it took, the file's messages then the ones waiting to be written, for the
-     * settings screen's Undo, with the chats' names, the pictures and the faces. The copy lives in memory only, and the
-     * pictures are held to MessageLogMedia.MAX_TOTAL_BYTES and the faces to MessageLogFaces.MAX_TOTAL_BYTES. A log that
-     * can't be read comes back with nothing to put back.
+     * settings screen's Undo, with the chats' names, the files and the faces. The messages, names and faces are in memory
+     * only, the faces held to MessageLogFaces.MAX_TOTAL_BYTES. The files can be far bigger, so they stay on the phone as
+     * they're sealed, set aside, and only the keys to them are in memory: they go once Undo is over, and until then
+     * nothing but this can open them. A log that can't be read comes back with nothing to put back.
      */
     static Cleared clearForUndo() {
         Context context = Settings.appContext;
         List<Entry> removed = new ArrayList<>();
         Map<String, String> names = new LinkedHashMap<>();
-        Map<String, byte[]> pictures = new LinkedHashMap<>();
+        MessageLogMedia.Taken media = MessageLogMedia.nothing();
         Map<String, byte[]> faces = new LinkedHashMap<>();
         synchronized (LOCK) {
             if (context != null) {
@@ -1028,11 +1057,30 @@ public final class MessageLog {
                     return new Cleared(clear(), new ArrayList<>());
                 }
                 names.putAll(loadNames(context));
-                pictures.putAll(MessageLogMedia.openAll(context, removed));
+                media = MessageLogMedia.take(context, removed);
                 faces.putAll(MessageLogFaces.openAll(context));
             }
             // A message queued while the file was read is taken with the rest, never dropped unseen.
-            return new Cleared(clear(removed), removed, names, pictures, faces);
+            Cleared cleared = new Cleared(clear(removed), removed, names, media, faces);
+            if (context != null) dropLater(context, media.turn);
+            return cleared;
+        }
+    }
+
+    /** Sets up the end of what a Clear took, so a test can run it. */
+    static java.util.function.Consumer<Runnable> takenLater = drop -> WRITER.schedule(drop, TAKEN_MS, TimeUnit.MILLISECONDS);
+
+    /** Takes only the Clear's number, so the keys and messages it took aren't held in memory past their Undo. */
+    private static void dropLater(Context context, int turn) {
+        try {
+            takenLater.accept(() -> {
+                synchronized (LOCK) {
+                    MessageLogMedia.drop(context, turn);
+                }
+            });
+        } catch (RuntimeException rejected) {
+            // The next start drops it instead.
+            Settings.hookFailedPrivately(KEY, "Can't set up the end of a cleared log's Undo", rejected);
         }
     }
 
@@ -1050,7 +1098,7 @@ public final class MessageLog {
         if (context == null) return false;
         synchronized (LOCK) {
             try {
-                MessageLogMedia.restore(context, what.pictures);
+                MessageLogMedia.bringBack(context, what.media);
                 MessageLogFaces.restore(context, what.faces);
                 Map<String, String> names = new LinkedHashMap<>(what.names);
                 names.putAll(loadNames(context));
@@ -1231,7 +1279,12 @@ public final class MessageLog {
         } else {
             write(context, entries);
         }
-        MessageLogMedia.tidy(context, entries);
+        // A message still waiting to be written may have its file already.
+        List<Entry> all = new ArrayList<>(entries);
+        synchronized (PENDING) {
+            all.addAll(PENDING);
+        }
+        MessageLogMedia.tidy(context, all);
         MessageLogFaces.tidy(context, entries);
     }
 

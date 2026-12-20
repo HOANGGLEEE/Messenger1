@@ -65,6 +65,9 @@ public class MessageLogAttachmentTest {
     private Runnable drainSoon;
     private java.util.concurrent.Executor fetchOn;
     private java.util.concurrent.Executor lookUpOn;
+    private java.util.concurrent.Executor carryOn;
+    private MessageLogAttachment.Opener stream;
+    private java.util.function.ToLongFunction<File> room;
     private java.util.function.ObjLongConsumer<Runnable> tryAgainAfter;
     private java.util.function.ObjLongConsumer<Runnable> lookUpAfter;
     /** The tries set up for later, in order, with how long each waits. */
@@ -95,6 +98,12 @@ public class MessageLogAttachmentTest {
         openInApp = MessageLogAttachment.openInApp;
         fetchOn = MessageLogAttachment.fetchOn;
         lookUpOn = MessageLogAttachment.lookUpOn;
+        carryOn = MessageLogAttachment.carryOn;
+        MessageLogAttachment.carryOn = Runnable::run;
+        stream = MessageLogAttachment.stream;
+        room = MessageLogMedia.room;
+        // Plenty, whatever the machine the tests run on has.
+        MessageLogMedia.room = dir -> 512L << 30;
         tryAgainAfter = MessageLogAttachment.tryAgainAfter;
         lookUpAfter = MessageLogAttachment.lookUpAfter;
         tries.clear();
@@ -104,6 +113,7 @@ public class MessageLogAttachmentTest {
             waits.add(delayMs);
         };
         TamServer.files.clear();
+        TamServer.onDisk.clear();
         TamServer.opened.clear();
         Robolectric.setupContentProvider(TamServer.class, Settings.appContext.getPackageName() + ".tam-attachment");
         asked.clear();
@@ -127,9 +137,13 @@ public class MessageLogAttachmentTest {
         MessageLogAttachment.openInApp = openInApp;
         MessageLogAttachment.fetchOn = fetchOn;
         MessageLogAttachment.lookUpOn = lookUpOn;
+        MessageLogAttachment.carryOn = carryOn;
+        MessageLogAttachment.stream = stream;
+        MessageLogMedia.room = room;
         MessageLogAttachment.tryAgainAfter = tryAgainAfter;
         MessageLogAttachment.lookUpAfter = lookUpAfter;
         TamServer.files.clear();
+        TamServer.onDisk.clear();
         TamServer.opened.clear();
         MessageLogAttachment.forgetHeld();
         MessageLog.retryLater = retryLater;
@@ -309,12 +323,18 @@ public class MessageLogAttachmentTest {
 
     /** A video is the largest thing the log keeps, and one past that size leaves its message logged without it. */
     @Test public void aVideoPastItsSizeIsntKept() {
-        MessageLogAttachment.download = address -> new byte[MessageLogAttachment.MAX_VIDEO_BYTES + 1];
+        MessageLogAttachment.download = address -> {
+            MessageLogAttachment.MISS.set(MessageLogAttachment.PAST);
+            return null;
+        };
+        MessageLogAttachment.stream = address -> { throw new AssertionError("nothing this big is opened"); };
         MessageLog.storeNow(null, THREAD, ID);
         assertEquals("", MessageLogAttachment.keepNow(THREAD, ID, video()));
         assertTrue(MessageLog.entries().get(0).media.isEmpty());
-        assertEquals(MessageLogAttachment.MAX_VIDEO_BYTES, MessageLogMedia.MAX_ANY_BYTES);
-        assertTrue(MessageLogAttachment.MAX_VIDEO_BYTES > MessageLogAttachment.MAX_PHOTO_BYTES);
+        assertEquals(List.of(), tries);
+        assertEquals(100 * 1024 * 1024, MessageLogAttachment.MAX_VIDEO_BYTES);
+        // Everything held in memory on its way in can be opened whole again.
+        assertTrue(MessageLogAttachment.MAX_IN_MEMORY_BYTES <= MessageLogMedia.MAX_WHOLE_BYTES);
     }
 
     /** The clip can land while the message is still waiting to be written, and then the one write carries both. */
@@ -355,7 +375,7 @@ public class MessageLogAttachmentTest {
         MessageLog.storeNow(null, THREAD, ID);
         assertEquals("", MessageLogAttachment.keepNow(THREAD, ID, audio()));
         assertTrue(MessageLog.entries().get(0).media.isEmpty());
-        assertTrue(MessageLogAttachment.MAX_PHOTO_BYTES > MessageLogAttachment.MAX_AUDIO_BYTES);
+        assertTrue(MessageLogAttachment.MAX_PHOTO_BYTES >= MessageLogAttachment.MAX_AUDIO_BYTES);
     }
 
     /** A picture off the notification is what the log already had for this message, so it keeps it. */
@@ -758,6 +778,16 @@ public class MessageLogAttachmentTest {
         assertEquals(MessageLogAttachment.AUDIO, MessageLogAttachment.kindOf(mp4("soun")));
         assertEquals(MessageLogAttachment.VIDEO, MessageLogAttachment.kindOf(bytesOf(0x1A, 0x45, 0xDF, 0xA3, 0x9F)));
         assertEquals(MessageLogAttachment.AUDIO, MessageLogAttachment.kindOf(bytesOf('O', 'g', 'g', 'S', 0)));
+        // An audio file sent as a voice message is whatever format it was.
+        assertEquals(MessageLogAttachment.AUDIO, MessageLogAttachment.kindOf(SONG));
+        for (int frame : new int[] {0xFB, 0xFA, 0xF3, 0xF2, 0xE3, 0xF1, 0xF9}) {
+            assertEquals(MessageLogAttachment.AUDIO, MessageLogAttachment.kindOf(bytesOf(0xFF, frame, 0x90, 0x64)));
+        }
+        assertEquals(MessageLogAttachment.AUDIO, MessageLogAttachment.kindOf(bytesOf('f', 'L', 'a', 'C', 0)));
+        assertEquals(MessageLogAttachment.AUDIO, MessageLogAttachment.kindOf(bytesOf('#', '!', 'A', 'M', 'R', '\n')));
+        assertEquals(MessageLogAttachment.AUDIO,
+            MessageLogAttachment.kindOf(bytesOf('R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E')));
+        for (int other : new int[] {0xFE, 0xFF, 0xD9, 0x00}) assertNull(MessageLogAttachment.kindOf(bytesOf(0xFF, other, 0, 0)));
         assertNull(MessageLogAttachment.kindOf("just some text".getBytes(StandardCharsets.UTF_8)));
         assertNull(MessageLogAttachment.kindOf(new byte[0]));
     }
@@ -1020,7 +1050,7 @@ public class MessageLogAttachmentTest {
         final String pk;
         final String preview;
         final String file;
-        final String type = "image/jpeg";
+        String type = "image/jpeg";
         /** Where Messenger put the file once it had it, which a later lookup of the same row carries. */
         final String path;
         final Long size = 52_000L;
@@ -1037,6 +1067,12 @@ public class MessageLogAttachmentTest {
             this.file = file;
             this.path = path;
             this.time = time;
+        }
+
+        /** The same row for a file of [type]. */
+        StoreRow of(String type) {
+            this.type = type;
+            return this;
         }
 
         /** The in-app address Messenger builds from this row. */
@@ -1159,6 +1195,110 @@ public class MessageLogAttachmentTest {
         assertEquals(content, MessageLogAttachment.mediaKey("msys://com.facebook.orca.tam-attachment/1/p/f?x=1"));
         assertEquals(content, MessageLogAttachment.mediaKey(content));
         assertEquals("https://cdn.example.com/p.jpg", MessageLogAttachment.mediaKey("https://cdn.example.com/p.jpg?oh=1#top"));
+        // Media inside the app goes by its own token, whether its row had a preview yet or not.
+        StoreRow row = new StoreRow("410775001", SENT, "preview-1", "file-1", null);
+        String own = "content://" + Settings.appContext.getPackageName() + ".tam-attachment/410775001/file-1";
+        assertEquals(own, MessageLogAttachment.mediaKey(row.address().toString()));
+        assertEquals(own, MessageLogAttachment.mediaKey(own));
+    }
+
+    /** MP3 the way an audio file sent as a voice message comes, its tags first. */
+    private static final byte[] SONG = bytesOf('I', 'D', '3', 4, 0, 0, 0, 0, 0, 0, 0xFF, 0xFB, 0x90, 0x64);
+
+    /**
+     * A voice message has no preview picture, and Messenger builds no address for a row without one. The log finds the
+     * clip by the row's number and the file's own token, for an encrypted chat's message that came with its words alone.
+     */
+    @Test public void aVoiceMessageWithNoAddressIsFoundByItsFilesOwnToken() throws Exception {
+        MessageLogAttachment.fetchOn = Runnable::run;
+        Settings.preferences.edit().putBoolean(MessageLog.KEEP_PHOTOS, false).putBoolean(MessageLog.KEEP_VIDEOS, false).commit();
+        TamServer.files.put("voice-1", SONG);
+        StoreRow row = new StoreRow("410775001", SENT, null, "voice-1", null).of("audio/mpeg");
+        receive(PHONE_ID, Message.at(SENT));
+        // A build whose hook hands over no token leaves it as it was.
+        Settings.encryptedMediaLookedUp(row, null);
+        Settings.encryptedMediaLookedUp(row, null, row.pk, null);
+        Settings.encryptedMediaLookedUp(row, null, "not a number", row.file);
+        assertEquals(List.of(), TamServer.opened);
+        Settings.encryptedMediaLookedUp(row, null, row.pk, row.file);
+        assertEquals(List.of("content://" + Settings.appContext.getPackageName() + ".tam-attachment/410775001/voice-1"), TamServer.opened);
+        MessageLog.Entry kept = entryOf(PHONE_ID);
+        assertTrue(kept.attachment);
+        assertEquals(MessageLogAttachment.AUDIO, kept.mediaType);
+        assertArrayEquals(SONG, MessageLogMedia.open(Settings.appContext, kept.media));
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** A document has a token too, and a clip whose switch is off: neither is asked for. */
+    @Test public void aRowWithNoAddressIsOnlyAskedForWhenItsFileWouldBeKept() {
+        MessageLogAttachment.fetchOn = Runnable::run;
+        receive(PHONE_ID, Message.at(SENT));
+        StoreRow document = new StoreRow("410775001", SENT, null, "file-1", null).of("application/pdf");
+        Settings.encryptedMediaLookedUp(document, null, document.pk, document.file);
+        Settings.preferences.edit().putBoolean(MessageLog.KEEP_VOICE, false).commit();
+        StoreRow voice = new StoreRow("410775002", SENT, null, "voice-1", null).of("audio/mp4");
+        Settings.encryptedMediaLookedUp(voice, null, voice.pk, voice.file);
+        assertEquals(List.of(), TamServer.opened);
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /**
+     * A video's preview picture is on the phone well before the video is. The log waits for the video rather than keep the
+     * picture as all there was of it.
+     */
+    @Test public void aVideoThatIsntDownloadedYetIsWaitedForNotItsPreview() throws Exception {
+        MessageLogAttachment.fetchOn = Runnable::run;
+        byte[] movie = mp4("soun", "vide");
+        TamServer.files.put("preview-1", PREVIEW_JPEG);
+        StoreRow row = new StoreRow("410775001", SENT, "preview-1", "file-1", null).of("video/mp4");
+        receive(PHONE_ID, Message.at(SENT));
+        Settings.encryptedMediaLookedUp(row, row.address(), row.pk, row.file);
+        assertTrue(entryOf(PHONE_ID).media.isEmpty());
+        tries.remove(0).run();
+        assertTrue(entryOf(PHONE_ID).media.isEmpty());
+        TamServer.files.put("file-1", movie);
+        tries.remove(0).run();
+        assertEquals(List.of(), tries);
+        MessageLog.Entry kept = entryOf(PHONE_ID);
+        assertEquals(MessageLogAttachment.VIDEO, kept.mediaType);
+        assertArrayEquals(movie, MessageLogMedia.open(Settings.appContext, kept.media));
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** A video unsent before it's downloaded never comes. Its preview picture, held from the first try, is kept instead. */
+    @Test public void aVideoThatNeverComesLeavesItsPreview() throws Exception {
+        MessageLogAttachment.fetchOn = Runnable::run;
+        TamServer.files.put("preview-1", PREVIEW_JPEG);
+        StoreRow row = new StoreRow("410775001", SENT, "preview-1", "file-1", null).of("video/mp4");
+        receive(PHONE_ID, Message.at(SENT));
+        Settings.encryptedMediaLookedUp(row, row.address(), row.pk, row.file);
+        TamServer.files.clear();
+        int ran = 0;
+        while (!tries.isEmpty() && ran++ < 50) tries.remove(0).run();
+        // A video can take Messenger a while to download, so it's asked for over a longer time.
+        assertEquals(MessageLogAttachment.VIDEO_TRY_AGAIN_MS.length, ran);
+        assertTrue(java.util.Arrays.stream(MessageLogAttachment.VIDEO_TRY_AGAIN_MS).sum() > 20 * 60_000L);
+        MessageLog.Entry kept = entryOf(PHONE_ID);
+        assertEquals(MessageLogAttachment.PHOTO, kept.mediaType);
+        assertArrayEquals(PREVIEW_JPEG, MessageLogMedia.open(Settings.appContext, kept.media));
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /**
+     * The push's copy of a message is the one that waits for the file, and the lookup's copy leaves it to that. The entry
+     * has words of its own, which only a looked-up file goes with, and it still takes the file when it comes.
+     */
+    @Test public void aFileThePushWaitedForGoesWithAnEntryTheLookupNamed() throws Exception {
+        MessageLogAttachment.fetchOn = Runnable::run;
+        StoreRow row = new StoreRow("410775001", SENT, "preview-1", "file-1", null);
+        Settings.encryptedMediaLookedUp(row, row.address(), row.pk, row.file);
+        receive(PHONE_ID, pushedPhoto(row));
+        receive(PHONE_ID, Message.at(SENT));
+        assertEquals(1, tries.size());
+        TamServer.files.put("file-1", FULL_JPEG);
+        tries.remove(0).run();
+        assertArrayEquals(FULL_JPEG, MessageLogMedia.open(Settings.appContext, entryOf(PHONE_ID).media));
+        assertTrue(Settings.hookErrors.isEmpty());
     }
 
     /**
@@ -1283,12 +1423,298 @@ public class MessageLogAttachmentTest {
         assertTrue(Settings.hookErrors.isEmpty());
     }
 
+    /** A film of [size] bytes with its tracks listed at the very end, where a phone's camera puts them. */
+    private static byte[] film(int size, String... handlers) {
+        byte[] tracks = mp4(handlers);
+        byte[] film = new byte[size];
+        new java.util.Random(size).nextBytes(film);
+        // Nothing in the picture reads as a track.
+        for (int i = 0; i < size; i++) if (film[i] == 'h') film[i] = 'i';
+        System.arraycopy(tracks, 0, film, 0, 16);
+        System.arraycopy(tracks, 16, film, size - (tracks.length - 16), tracks.length - 16);
+        return film;
+    }
+
+    /** What the player reads for [entry], from its first byte to its last, in reads of an odd size. */
+    private static byte[] played(MessageLog.Entry entry) throws Exception {
+        try (android.media.MediaDataSource source = MessageLogMedia.source(Settings.appContext, entry.media)) {
+            byte[] all = new byte[(int) source.getSize()];
+            int at = 0;
+            while (at < all.length) at += source.readAt(at, all, at, Math.min(70_001, all.length - at));
+            assertEquals(-1, source.readAt(all.length, new byte[1], 0, 1));
+            return all;
+        }
+    }
+
+    private static void assertNothingOnItsWay() {
+        String[] left = new File(Settings.appContext.getFilesDir(), MessageLogMedia.INCOMING).list();
+        assertEquals(0, left == null ? 0 : left.length);
+    }
+
+    private static final int BIG_FILM = 20 * 1024 * 1024 + 13;
+
+    /**
+     * A video too big to hold in memory goes into the log a part at a time, on a thread of its own: a photo that comes in
+     * while it's on its way is kept without waiting for it. The player reads it back the same way.
+     */
+    @Test public void aVideoTooBigToHoldIsCarriedInAPartAtATime() throws Exception {
+        MessageLogAttachment.fetchOn = Runnable::run;
+        List<Runnable> carried = new java.util.ArrayList<>();
+        MessageLogAttachment.carryOn = carried::add;
+        byte[] movie = film(BIG_FILM, "soun", "vide");
+        TamServer.files.put("preview-1", PREVIEW_JPEG);
+        TamServer.files.put("file-1", movie);
+        TamServer.files.put("file-2", FULL_JPEG);
+        StoreRow row = new StoreRow("410775001", SENT, "preview-1", "file-1", null).of("video/mp4");
+        receive(PHONE_ID, Message.at(SENT));
+        Settings.encryptedMediaLookedUp(row, row.address(), row.pk, row.file);
+        assertEquals(1, carried.size());
+        assertTrue(entryOf(PHONE_ID).media.isEmpty());
+
+        String nextId = "7532830352038041530";
+        StoreRow photo = new StoreRow("410775002", SENT + 60_000L, "preview-2", "file-2", null);
+        receive(nextId, Message.at(SENT + 60_000L));
+        Settings.encryptedMediaLookedUp(photo, photo.address(), photo.pk, photo.file);
+        assertArrayEquals(FULL_JPEG, MessageLogMedia.open(Settings.appContext, entryOf(nextId).media));
+
+        carried.remove(0).run();
+        MessageLog.Entry kept = entryOf(PHONE_ID);
+        assertEquals(MessageLogAttachment.VIDEO, kept.mediaType);
+        assertTrue(kept.attachment);
+        assertArrayEquals(movie, played(kept));
+        assertArrayEquals(FULL_JPEG, MessageLogMedia.open(Settings.appContext, entryOf(nextId).media));
+        assertNothingOnItsWay();
+        assertEquals(List.of(), tries);
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** One from a server comes in the same way, in a message that carried its address. */
+    @Test public void aBigVideoFromAServerIsCarriedInToo() throws Exception {
+        byte[] movie = film(BIG_FILM, "vide");
+        MessageLogAttachment.download = address -> {
+            asked.add(address);
+            MessageLogAttachment.MISS.set(MessageLogAttachment.BIG);
+            return null;
+        };
+        MessageLogAttachment.stream = address -> {
+            assertEquals(MOVIE, address);
+            return new java.io.ByteArrayInputStream(movie);
+        };
+        MessageLog.storeNow(null, THREAD, ID);
+        MessageLogAttachment.keepNow(THREAD, ID, video());
+        assertEquals(List.of(MOVIE), asked);
+        MessageLog.Entry kept = MessageLog.entries().get(0);
+        assertEquals(MessageLogAttachment.VIDEO, kept.mediaType);
+        assertArrayEquals(movie, played(kept));
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** A video past what the log keeps, or past what the phone has room for, leaves its preview picture without more tries. */
+    @Test public void aVideoPastWhatsKeptLeavesItsPreviewAtOnce() throws Exception {
+        MessageLogAttachment.fetchOn = Runnable::run;
+        MessageLogAttachment.stream = address -> { throw new AssertionError("nothing this big is opened"); };
+        for (boolean full : new boolean[] {false, true}) {
+            MessageLogAttachment.forgetHeld();
+            assertTrue(MessageLog.clear());
+            MessageLog.forgetCaptures();
+            // A tenth of what's left, or 32 MB, is the most the log takes of a phone that's nearly full.
+            if (full) MessageLogMedia.room = dir -> 200L << 20;
+            File huge = File.createTempFile("huge", null, Settings.appContext.getCacheDir());
+            try {
+                try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(huge, "rw")) {
+                    file.setLength(full ? 40L << 20 : MessageLogAttachment.MAX_VIDEO_BYTES + 1L);
+                }
+                TamServer.files.put("preview-1", PREVIEW_JPEG);
+                TamServer.onDisk.put("file-1", huge);
+                StoreRow row = new StoreRow("410775001", SENT, "preview-1", "file-1", null).of("video/mp4");
+                receive(PHONE_ID, Message.at(SENT));
+                Settings.encryptedMediaLookedUp(row, row.address(), row.pk, row.file);
+                assertEquals(List.of(), tries);
+                MessageLog.Entry kept = entryOf(PHONE_ID);
+                assertEquals(MessageLogAttachment.PHOTO, kept.mediaType);
+                assertArrayEquals(PREVIEW_JPEG, MessageLogMedia.open(Settings.appContext, kept.media));
+                assertTrue(Settings.hookErrors.isEmpty());
+            } finally {
+                huge.delete();
+            }
+        }
+    }
+
+    /** A file that big that isn't a video, a huge photo or a long song, is never kept, and its preview is when it has one. */
+    @Test public void aBigFileThatIsntAVideoLeavesItsPreview() throws Exception {
+        MessageLogAttachment.fetchOn = Runnable::run;
+        byte[] photo = film(9 * 1024 * 1024, "vide");
+        System.arraycopy(FULL_JPEG, 0, photo, 0, FULL_JPEG.length);
+        byte[] song = film(9 * 1024 * 1024, "soun");
+        for (byte[] file : new byte[][] {photo, song}) {
+            MessageLogAttachment.forgetHeld();
+            assertTrue(MessageLog.clear());
+            MessageLog.forgetCaptures();
+            TamServer.files.put("preview-1", PREVIEW_JPEG);
+            TamServer.files.put("file-1", file);
+            StoreRow row = new StoreRow("410775001", SENT, "preview-1", "file-1", null);
+            receive(PHONE_ID, Message.at(SENT));
+            Settings.encryptedMediaLookedUp(row, row.address(), row.pk, row.file);
+            assertEquals(List.of(), tries);
+            MessageLog.Entry kept = entryOf(PHONE_ID);
+            assertEquals(MessageLogAttachment.PHOTO, kept.mediaType);
+            assertArrayEquals(PREVIEW_JPEG, MessageLogMedia.open(Settings.appContext, kept.media));
+            assertNothingOnItsWay();
+        }
+        // A voice message that says it's one isn't even opened.
+        MessageLogAttachment.stream = address -> { throw new AssertionError("a voice message this big isn't kept"); };
+        TamServer.files.put("voice-1", song);
+        StoreRow voice = new StoreRow("410775003", SENT + 60_000L, null, "voice-1", null).of("audio/mp4");
+        receive("7532830352038041530", Message.at(SENT + 60_000L));
+        Settings.encryptedMediaLookedUp(voice, null, voice.pk, voice.file);
+        assertTrue(entryOf("7532830352038041530").media.isEmpty());
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** Reads [bytes] up to [until], then runs [then], which may throw. */
+    private static java.io.InputStream cutAt(byte[] bytes, int until, java.util.concurrent.Callable<?> then) {
+        return new java.io.InputStream() {
+            private int at;
+            private boolean ran;
+
+            @Override public int read() { throw new AssertionError("read a byte at a time"); }
+
+            @Override public int read(byte[] buffer, int offset, int count) throws IOException {
+                if (at >= until && !ran) {
+                    ran = true;
+                    try {
+                        then.call();
+                    } catch (IOException stopped) {
+                        throw stopped;
+                    } catch (Exception unexpected) {
+                        throw new AssertionError(unexpected);
+                    }
+                }
+                if (at >= bytes.length) return -1;
+                int some = Math.min(count, bytes.length - at);
+                System.arraycopy(bytes, at, buffer, offset, some);
+                at += some;
+                return some;
+            }
+        };
+    }
+
+    /** A download that stops part of the way leaves nothing behind, and the video is asked for again a little later. */
+    @Test public void aBigVideoThatStopsPartOfTheWayIsAskedForAgain() throws Exception {
+        byte[] movie = film(BIG_FILM, "vide");
+        MessageLogAttachment.download = address -> {
+            MessageLogAttachment.MISS.set(MessageLogAttachment.BIG);
+            return null;
+        };
+        int[] opens = new int[1];
+        MessageLogAttachment.stream = address -> opens[0]++ < 2
+            ? cutAt(movie, 9 * 1024 * 1024, () -> { throw new IOException("the network went away"); })
+            : new java.io.ByteArrayInputStream(movie);
+        MessageLog.storeNow(null, THREAD, ID);
+        MessageLogAttachment.keepNow(THREAD, ID, video());
+        for (int again = 0; again < 2; again++) {
+            assertTrue(MessageLog.entries().get(0).media.isEmpty());
+            assertNothingOnItsWay();
+            assertEquals(1, tries.size());
+            assertEquals(Long.valueOf(MessageLogAttachment.VIDEO_TRY_AGAIN_MS[again]), waits.get(again));
+            tries.remove(0).run();
+        }
+        assertEquals(List.of(), tries);
+        assertEquals(3, opens[0]);
+        assertArrayEquals(movie, played(MessageLog.entries().get(0)));
+        assertNothingOnItsWay();
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** Clearing the log while a video is on its way in takes that video too, finished or not. */
+    @Test public void aBigVideoStillComingInWhenTheLogIsClearedIsntKept() throws Exception {
+        byte[] movie = film(BIG_FILM, "vide");
+        MessageLogAttachment.download = address -> {
+            MessageLogAttachment.MISS.set(MessageLogAttachment.BIG);
+            return null;
+        };
+        MessageLogAttachment.stream = address -> cutAt(movie, 9 * 1024 * 1024, () -> {
+            assertTrue(MessageLog.clear());
+            return null;
+        });
+        MessageLog.storeNow(null, THREAD, ID);
+        MessageLogAttachment.keepNow(THREAD, ID, video());
+        assertEquals(List.of(), MessageLog.entries());
+        assertEquals(List.of(), tries);
+        assertNothingOnItsWay();
+        assertFalse(new File(Settings.appContext.getFilesDir(), MessageLogMedia.DIR).exists());
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** A message that's logged while the video it names is on its way doesn't take the video's place. */
+    @Test public void aBigVideoSurvivesTheLogBeingWrittenWhileItComesIn() throws Exception {
+        byte[] movie = film(BIG_FILM, "vide");
+        MessageLogAttachment.download = address -> {
+            MessageLogAttachment.MISS.set(MessageLogAttachment.BIG);
+            return null;
+        };
+        MessageLogAttachment.stream = address -> cutAt(movie, 9 * 1024 * 1024, () -> {
+            MessageLog.storeNow("hi", THREAD, "mid.200");
+            return null;
+        });
+        MessageLog.storeNow(null, THREAD, ID);
+        MessageLogAttachment.keepNow(THREAD, ID, video());
+        assertArrayEquals(movie, played(entryOf(ID)));
+        MessageLog.storeNow("again", THREAD, "mid.201");
+        assertArrayEquals(movie, played(entryOf(ID)));
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** The push's copy and the lookup's both name a big video, and it's carried in once, for an entry with words too. */
+    @Test public void bothCopiesOfABigVideoBringItOnce() throws Exception {
+        MessageLogAttachment.fetchOn = Runnable::run;
+        List<Runnable> carried = new java.util.ArrayList<>();
+        MessageLogAttachment.carryOn = carried::add;
+        byte[] movie = film(BIG_FILM, "vide");
+        TamServer.files.put("preview-1", PREVIEW_JPEG);
+        TamServer.files.put("file-1", movie);
+        MessageLogAttachment.Opener open = MessageLogAttachment.stream;
+        int[] opens = new int[1];
+        MessageLogAttachment.stream = address -> {
+            opens[0]++;
+            return open.open(address);
+        };
+        StoreRow row = new StoreRow("410775001", SENT, "preview-1", "file-1", null).of("video/mp4");
+        Settings.encryptedMediaLookedUp(row, row.address(), row.pk, row.file);
+        receive(PHONE_ID, pushedPhoto(row));
+        assertEquals(2, carried.size());
+        for (Runnable each : carried) each.run();
+        assertEquals(1, opens[0]);
+        assertArrayEquals(movie, played(entryOf(PHONE_ID)));
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** What goes by in pieces of any size is told a video the way the whole file is. */
+    @Test public void aVideoIsToldByItsTracksWhereverTheyreCut() {
+        byte[] webm = bytesOf(0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0, 0, 0, 0, 0, 0, 0);
+        byte[] heic = bytesOf(0, 0, 0, 24, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 0, 0, 0, 0);
+        for (byte[] file : new byte[][] {mp4("soun", "vide"), mp4("vide"), mp4("soun"), mp4(), film(5_000, "vide", "soun"),
+                film(5_000, "soun"), webm, heic, FULL_JPEG, SONG}) {
+            for (int size : new int[] {1, 2, 5, 11, 12, 15, 16, 17, 31, 4_096, MessageLogAttachment.Tracks.MOST}) {
+                MessageLogAttachment.Tracks tracks = new MessageLogAttachment.Tracks();
+                for (int at = 0; at < file.length; at += size) {
+                    byte[] piece = Arrays.copyOfRange(file, at, Math.min(file.length, at + size));
+                    tracks.add(piece, piece.length);
+                }
+                assertEquals(MessageLogAttachment.VIDEO.equals(MessageLogAttachment.kindOf(file)), tracks.video());
+                assertTrue(tracks.started());
+            }
+        }
+    }
+
     /**
      * Messenger's own server for an encrypted chat's media: it answers a typed open with the first of the address's
      * tokens it holds a file for, and refuses a plain open, the way Messenger's does.
      */
     public static class TamServer extends ContentProvider {
         static final Map<String, byte[]> files = new HashMap<>();
+        /** Files handed over as they are, for ones too big to make in memory. */
+        static final Map<String, File> onDisk = new HashMap<>();
         static final List<String> opened = new java.util.ArrayList<>();
 
         @Override public boolean onCreate() { return true; }
@@ -1298,6 +1724,11 @@ public class MessageLogAttachmentTest {
             opened.add(uri.toString());
             List<String> path = uri.getPathSegments();
             for (int i = 1; i < path.size(); i++) {
+                File there = onDisk.get(path.get(i));
+                if (there != null) {
+                    return new AssetFileDescriptor(ParcelFileDescriptor.open(there, ParcelFileDescriptor.MODE_READ_ONLY), 0,
+                        AssetFileDescriptor.UNKNOWN_LENGTH);
+                }
                 byte[] bytes = files.get(path.get(i));
                 if (bytes == null) continue;
                 File file = new File(getContext().getCacheDir(), "tam-" + path.get(i));

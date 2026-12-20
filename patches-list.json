@@ -6093,7 +6093,7 @@
         },
         {
             "name": "Send Instants from your gallery",
-            "description": "Holding the shutter in Instants for about half a second opens your phone's gallery app instead of taking a photo. A tap still takes one. The photo you pick goes out as the Instant, cut to the camera's shape. Back out of the gallery and nothing is sent. Starts off. Turn it on in HushMessenger settings > Controls.",
+            "description": "Holding the shutter in Instants for about half a second opens your phone's gallery app instead of taking a photo. A tap still takes one. The photo you pick shows under a square frame: drag and pinch it to choose what goes out as the Instant, then tap Send. Back out and nothing is sent. Starts off. Turn it on in HushMessenger settings > Controls.",
             "default": true,
             "category": "Photos and videos",
             "dependencies": [

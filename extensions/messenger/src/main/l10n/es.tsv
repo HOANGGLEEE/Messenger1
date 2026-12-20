@@ -702,6 +702,9 @@ system_camera_ask_help	El botón de cámara pregunta si quieres una foto o un vi
 gallery_missing	No hay app de galería para elegir fotos.
 gallery_failed	La galería no terminó. Inténtalo de nuevo.
 instant_gallery_shutter	Toca el obturador para enviar tu foto.
+instant_crop_hint	Arrastra la foto y pellízcala para elegir qué muestra el Instant.
+instant_crop_send	Enviar
+instant_crop_cancel	Cancelar
 message_log_clear	Borrar registro
 message_log_close	Cerrar
 message_log_title	Registro de mensajes
@@ -734,6 +737,11 @@ message_log_now	Ahora mismo
 message_log_ago	Hace %s
 message_log_quiet_chats	Registrar chats que no notifican
 message_log_quiet_chats_help	También registra mensajes de chats silenciados y de chats que restringiste, sin notificación. Los chats cifrados restringidos no envían nada a tu teléfono, así que esos solo aparecen cuando buscas a la persona.
+message_log_notify_unsent	Avisarme cuando se anule un mensaje
+message_log_notify_unsent_help	Muestra una notificación cuando alguien anula un mensaje que el registro guardó, con quién lo anuló y qué decía. Tócala para ver los mensajes anulados de ese chat en el registro. Los chats que no notifican siguen en silencio.
+message_log_unsent_channel	Mensajes anulados
+message_log_unsent_notice	%s anuló un mensaje
+message_log_unsent_notice_unknown	Se anuló un mensaje
 message_log_save_expiring	Guardar los mensajes antes de que se quiten
 message_log_save_expiring_help	Justo antes de que el registro quite un mensaje, se añade a un archivo de texto en Download/Messenger, un archivo por mes. Ese archivo no está cifrado, así que las apps que pueden leer tus archivos pueden leerlo.
 message_log_search	Buscar mensajes y nombres
@@ -773,7 +781,7 @@ message_log_photo_saved_file	Foto guardada.
 message_log_keep_photos	Guardar las fotos en tamaño completo
 message_log_keep_photos_help	Descarga una foto al guardarla en el registro, con el tamaño que tenía al enviarse, así puedes verla aunque quien la envió la quite. Sin esto el registro guarda la vista previa pequeña de la notificación, y solo en chats que no están cifrados de extremo a extremo. Las fotos ocupan mucho más espacio que el resto del registro y se van cuando se va su mensaje.
 message_log_keep_videos	Guardar los videos
-message_log_keep_videos_help	Descarga un video al guardarlo en el registro, así puedes verlo aunque quien lo envió lo quite. Messenger solo lo descarga cuando lo abres, y por eso se pierde si lo quitan antes. Los videos ocupan más espacio que todo lo demás del registro, hasta 16 MB cada uno, y se van cuando se va su mensaje.
+message_log_keep_videos_help	Descarga un video al guardarlo en el registro, también con datos móviles, así puedes verlo aunque quien lo envió lo quite. Messenger solo lo descarga cuando lo abres, y por eso se pierde si lo quitan antes. Los videos ocupan más espacio que todo lo demás del registro, hasta 100 MB cada uno, y se van cuando se va su mensaje. Todos los archivos del registro ocupan como máximo una décima parte del espacio libre de tu teléfono y nunca más de 5 GB, y los más antiguos se borran primero.
 message_log_video_title	Video
 message_log_video_hint	Se reproduce desde la copia del registro, que sigue cifrada en este teléfono.
 message_log_video_play	Reproducir video
@@ -1108,7 +1116,7 @@ paste_photo.description	Una foto que pegas en un chat va al cuadro de mensaje de
 send_audio.title	Enviar audios como mensajes de voz
 send_audio.description	Un archivo de audio que envíes con Archivo en el menú que abre + en un chat, por ejemplo un MP3, se envía como un mensaje de voz que la otra persona escucha en el mismo chat en lugar de un archivo para descargar.
 instant_gallery.title	Enviar Instants desde tu galería
-instant_gallery.description	Mantener pulsado el obturador en Instants durante medio segundo abre la app de galería de tu teléfono en lugar de tomar una foto; un toque sigue tomando una. La foto que elijas sale como el Instant, recortada a la forma de la cámara. Si sales de la galería, no se envía nada.
+instant_gallery.description	Mantener pulsado el obturador en Instants durante medio segundo abre la app de galería de tu teléfono en lugar de tomar una foto; un toque sigue tomando una. La foto que elijas aparece bajo un marco cuadrado: arrástrala y pellízcala para elegir qué sale como el Instant, y toca Enviar. Si sales, no se envía nada.
 view_once_anywhere.title	Ofrecer Ver una vez en todos los chats
 view_once_anywhere.description	La galería de Messenger muestra el botón de Ver una vez solo en algunos chats, así que un grupo nunca lo tiene. Esto lo ofrece en todos los sitios donde se abre la galería. Que el Messenger del otro lado lo trate como Ver una vez sigue dependiendo de Meta.
 external_browser.title	Abrir enlaces fuera de Messenger

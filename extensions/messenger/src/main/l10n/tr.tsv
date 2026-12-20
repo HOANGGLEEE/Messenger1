@@ -702,6 +702,9 @@ system_camera_ask_help	Kamera düğmesi önce fotoğraf mı video mu istediğini
 gallery_missing	Galeri uygulaması bulunamadı.
 gallery_failed	Galerin seçimi tamamlayamadı. Tekrar dene.
 instant_gallery_shutter	Fotoğrafını göndermek için deklanşöre dokun.
+instant_crop_hint	Instant'ın göstereceği kısmı seçmek için fotoğrafı sürükle ve iki parmağınla yakınlaştır.
+instant_crop_send	Gönder
+instant_crop_cancel	İptal
 message_log_clear	Kaydı temizle
 message_log_close	Kapat
 message_log_title	Mesaj kaydı
@@ -734,6 +737,11 @@ message_log_now	Az önce
 message_log_ago	%s önce
 message_log_quiet_chats	Bildirim göndermeyen sohbetleri de kaydet
 message_log_quiet_chats_help	Sessize aldığın sohbetlerden ve kısıtladığın sohbetlerden gelen, bildirimsiz mesajları da kaydeder. Kısıtlanmış şifreli sohbetler telefonuna hiçbir şey göndermez, bu yüzden onlar hâlâ yalnızca kişiyi aradığında görünür.
+message_log_notify_unsent	Bir mesaj geri alınınca haber ver
+message_log_notify_unsent_help	Biri kaydın sakladığı bir mesajı geri aldığında, kimin geri aldığını ve mesajda ne yazdığını gösteren bir bildirim çıkar. O sohbetin geri alınan mesajlarını kayıtta görmek için bildirime dokun. Bildirim göndermeyen sohbetler sessiz kalır.
+message_log_unsent_channel	Geri alınan mesajlar
+message_log_unsent_notice	%s bir mesajı geri aldı
+message_log_unsent_notice_unknown	Bir mesaj geri alındı
 message_log_save_expiring	Mesajları silinmeden önce kaydet
 message_log_save_expiring_help	Kayıt bir mesajı silmeden hemen önce, mesaj Download/Messenger klasöründeki bir metin dosyasına eklenir, her ay için bir dosya. Bu dosya şifreli değildir, bu yüzden dosyalarını okuyabilen uygulamalar onu da okuyabilir.
 message_log_search	Mesajlarda ve adlarda ara
@@ -773,7 +781,7 @@ message_log_photo_saved_file	Fotoğraf kaydedildi.
 message_log_keep_photos	Fotoğrafları tam boyutta sakla
 message_log_keep_photos_help	Fotoğraf kayda eklenirken gönderildiği boyutuyla indirilir, böylece gönderen geri çekse bile görebilirsin. Bu kapalıyken kayıt yalnızca bildirimdeki küçük ön izlemeyi tutar, o da sadece uçtan uca şifreli olmayan sohbetlerde. Fotoğraflar kaydın geri kalanından çok daha fazla yer kaplar ve mesajları gittiğinde onlar da gider.
 message_log_keep_videos	Videoları sakla
-message_log_keep_videos_help	Video kayda eklenirken indirilir, böylece gönderen geri çekse bile izleyebilirsin. Messenger onu yalnızca sen açtığında indirir, bu yüzden ondan önceki bir geri çekme videoyu alıp götürür. Videolar kayıttaki her şeyden fazla yer kaplar, her biri 16 MB'a kadar, ve mesajları gittiğinde onlar da gider.
+message_log_keep_videos_help	Video kayda eklenirken mobil veriyle bile indirilir, böylece gönderen geri çekse bile izleyebilirsin. Messenger onu yalnızca sen açtığında indirir, bu yüzden ondan önceki bir geri çekme videoyu alıp götürür. Videolar kayıttaki her şeyden fazla yer kaplar, her biri 100 MB'a kadar, ve mesajları gittiğinde onlar da gider. Kaydın tüm dosyaları telefonundaki boş alanın en fazla onda birini kaplar ve hiçbir zaman 5 GB'ı geçmez, önce en eskileri silinir.
 message_log_video_title	Video
 message_log_video_hint	Kaydın kendi kopyasından oynatılır, o kopya bu telefonda şifreli kalır.
 message_log_video_play	Videoyu oynat
@@ -1108,7 +1116,7 @@ paste_photo.description	Bir sohbete yapıştırdığın fotoğraf, kendi başın
 send_audio.title	Ses dosyalarını sesli mesaj olarak gönder
 send_audio.description	Bir sohbette + ile açılan menüdeki Dosya ile gönderdiğin bir ses dosyası, örneğin bir MP3, indirilecek bir dosya yerine karşı tarafın doğrudan sohbette dinlediği bir sesli mesaj olarak gider.
 instant_gallery.title	Instants'ı galeriden gönder
-instant_gallery.description	Instants'ta deklanşöre yarım saniye kadar basılı tutmak fotoğraf çekmek yerine telefonunun galeri uygulamasını açar; kısa bir dokunuş yine fotoğraf çeker. Seçtiğin fotoğraf, kameranın şekline göre kırpılıp Instant olarak gider. Galeriden geri çıkarsan hiçbir şey gönderilmez.
+instant_gallery.description	Instants'ta deklanşöre yarım saniye kadar basılı tutmak fotoğraf çekmek yerine telefonunun galeri uygulamasını açar; kısa bir dokunuş yine fotoğraf çeker. Seçtiğin fotoğraf kare bir çerçevenin altında görünür: Instant olarak gidecek kısmı seçmek için fotoğrafı sürükle ve iki parmağınla yakınlaştır, sonra Gönder'e dokun. Geri çıkarsan hiçbir şey gönderilmez.
 view_once_anywhere.title	Her sohbette Bir kez görüntüle sun
 view_once_anywhere.description	Messenger'ın galerisi Bir kez görüntüle düğmesini yalnızca bazı sohbetlerde gösterir, bu yüzden bir grup onu hiç görmez. Bu, galeri nerede açılırsa açılsın düğmeyi sunar. Karşı taraftaki Messenger'ın bunu Bir kez görüntüle sayıp saymaması hâlâ Meta'ya bağlı.
 external_browser.title	Web bağlantılarını dışarıda aç

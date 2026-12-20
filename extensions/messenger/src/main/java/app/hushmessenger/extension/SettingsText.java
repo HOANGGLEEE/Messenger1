@@ -794,6 +794,9 @@ final class SettingsText {
         ENGLISH.put("gallery_missing", "No gallery app found that can pick photos.");
         ENGLISH.put("gallery_failed", "Your gallery couldn't finish the selection. Try again.");
         ENGLISH.put("instant_gallery_shutter", "Tap the shutter to send your photo.");
+        ENGLISH.put("instant_crop_hint", "Drag the photo and pinch it to choose what the Instant shows.");
+        ENGLISH.put("instant_crop_send", "Send");
+        ENGLISH.put("instant_crop_cancel", "Cancel");
         ENGLISH.put("message_log_clear", "Clear log");
         ENGLISH.put("message_log_close", "Close");
         ENGLISH.put("message_log_title", "Message log");
@@ -826,6 +829,11 @@ final class SettingsText {
         ENGLISH.put("message_log_ago", "%s ago");
         ENGLISH.put("message_log_quiet_chats", "Log chats that don't notify");
         ENGLISH.put("message_log_quiet_chats_help", "Also logs messages from muted chats and from chats you restricted, with no notification. Restricted encrypted chats send your phone nothing, so those still only show up when you search for the person.");
+        ENGLISH.put("message_log_notify_unsent", "Tell me when a message is unsent");
+        ENGLISH.put("message_log_notify_unsent_help", "Shows a notification when someone unsends a message the log kept, with who unsent it and what it said. Tap it to see that chat's unsent messages in the log. Chats that don't notify stay quiet.");
+        ENGLISH.put("message_log_unsent_channel", "Unsent messages");
+        ENGLISH.put("message_log_unsent_notice", "%s unsent a message");
+        ENGLISH.put("message_log_unsent_notice_unknown", "A message was unsent");
         ENGLISH.put("message_log_save_expiring", "Save messages before they're removed");
         ENGLISH.put("message_log_save_expiring_help", "Right before the log removes a message, it's added to a text file in Download/Messenger, one file a month. That file isn't encrypted, so apps that can read your files can read it.");
         ENGLISH.put("message_log_search", "Search messages and names");
@@ -865,7 +873,7 @@ final class SettingsText {
         ENGLISH.put("message_log_keep_photos", "Keep photos at full size");
         ENGLISH.put("message_log_keep_photos_help", "Downloads a photo as it's logged, at the size it was sent, so you can still see it after the sender unsends it. Without this the log keeps the small preview from the notification, and only in chats that aren't end-to-end encrypted. Photos use much more space than the rest of the log, and they go when their message does.");
         ENGLISH.put("message_log_keep_videos", "Keep videos");
-        ENGLISH.put("message_log_keep_videos_help", "Downloads a video as it's logged, so you can still watch it after the sender unsends it. Messenger only downloads one when you open it, which is why an unsend before that takes it away. Videos use the most space of anything in the log, up to 16 MB each, and they go when their message does.");
+        ENGLISH.put("message_log_keep_videos_help", "Downloads a video as it's logged, on mobile data too, so you can still watch it after the sender unsends it. Messenger only downloads one when you open it, which is why an unsend before that takes it away. Videos use the most space of anything in the log, up to 100 MB each, and they go when their message does. All the log's files together take at most a tenth of your phone's free space and never more than 5 GB, and the oldest go first.");
         ENGLISH.put("message_log_video_title", "Video");
         ENGLISH.put("message_log_video_hint", "Plays from the log's own copy, which stays encrypted on this phone.");
         ENGLISH.put("message_log_video_play", "Play video");

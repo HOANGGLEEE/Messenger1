@@ -177,6 +177,17 @@ public class InstantGalleryTest {
         return Uri.fromFile(file);
     }
 
+    /** A photo picked and sent as it stands under the frame, its middle square, or [square] of it. */
+    private void pick(Uri photo, android.graphics.RectF square, Runnable done) {
+        InstantGallery.open(app, photo, read -> {
+            if (read == null) done.run();
+            else InstantGallery.send(app, read, square, done);
+        });
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private void pick(Uri photo) { pick(photo, null, () -> {}); }
+
     private static void assertRed(String what, int pixel) {
         assertTrue(what + " " + Integer.toHexString(pixel), Color.red(pixel) > 200 && Color.green(pixel) < 60 && Color.blue(pixel) < 60);
     }
@@ -306,7 +317,7 @@ public class InstantGalleryTest {
         Frame frame = camera(120, 160);
         shutter.hold(frame);
         boolean[] done = {false};
-        InstantGallery.picked(app, savedBands(), () -> done[0] = true);
+        pick(savedBands(), null, () -> done[0] = true);
         assertEquals(1, shutter.admitted);
         assertEquals(1, shutter.released);
         assertEquals(0, shutter.dropped);
@@ -320,8 +331,6 @@ public class InstantGalleryTest {
         assertTrue("The second read is the camera's own photo, which the callback recycles", frame.photo.isRecycled());
         assertFalse(InstantGallery.holding());
         assertFalse(InstantGallery.picked());
-        assertFalse("The pick screen closed before the photo was read", done[0]);
-        shadowOf(Looper.getMainLooper()).idle();
         assertTrue(done[0]);
         assertTrue(Settings.hookErrors.isEmpty());
     }
@@ -368,7 +377,7 @@ public class InstantGalleryTest {
         startedScreen();
         // Messenger had already let go of the held press, so the replay doesn't get the camera's admission.
         shutter.admit = false;
-        InstantGallery.picked(app, savedBands(), () -> {});
+        pick(savedBands());
         assertTrue(shutter.sent.isEmpty());
         assertTrue(InstantGallery.picked());
         shadowOf(Looper.getMainLooper()).idle();
@@ -402,7 +411,7 @@ public class InstantGalleryTest {
         shutter.hold(camera(120, 160));
         // Pause came on while the gallery was open: the pick is let go and the held press dropped.
         Settings.preferences.edit().putBoolean("paused", true).commit();
-        InstantGallery.picked(app, savedBands(), () -> {});
+        pick(savedBands());
         assertEquals(1, shutter.dropped);
         assertTrue(shutter.sent.isEmpty());
         assertFalse(InstantGallery.picked());
@@ -424,7 +433,7 @@ public class InstantGalleryTest {
         switchOn();
         held.hold(camera(120, 160));
         held.admit = false;
-        InstantGallery.picked(app, savedBands(), () -> {});
+        pick(savedBands());
         assertTrue(InstantGallery.picked());
         Settings.preferences.edit().putBoolean("paused", true).commit();
         Frame paused = camera(120, 160);
@@ -484,29 +493,254 @@ public class InstantGalleryTest {
         assertFalse(InstantGallery.holding());
     }
 
+    /** The gallery's answer for the pick screen [controller] runs: the bands photo, in ClipData as some galleries send it. */
+    private void answer(ActivityController<InstantPickActivity> controller) throws IOException {
+        ShadowActivity screen = shadowOf(controller.get());
+        ShadowActivity.IntentForResult started = screen.getNextStartedActivityForResult();
+        assertNotNull(started);
+        assertEquals(Intent.ACTION_PICK, started.intent.getAction());
+        assertEquals("One photo, never a video", "image/*", started.intent.getType());
+        Intent picked = new Intent();
+        picked.setClipData(ClipData.newRawUri("", savedBands()));
+        screen.receiveResult(started.intent, Activity.RESULT_OK, picked);
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private static android.view.View tagged(Activity screen, String tag) {
+        android.view.View found = screen.getWindow().getDecorView().findViewWithTag(tag);
+        assertNotNull(tag, found);
+        return found;
+    }
+
     @Test @Config(sdk = 36) @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    public void thePickScreenHandsThePhotoOverAndClosesOnceItsRead() throws IOException {
+    public void thePickScreenShowsThePhotoUnderItsFrameAndSendSendsWhatsInIt() throws IOException {
         installGallery();
         switchOn();
         Shutter shutter = new Shutter();
         shutter.hold(camera(120, 160));
         try (ActivityController<InstantPickActivity> controller = Robolectric.buildActivity(InstantPickActivity.class).setup()) {
-            ShadowActivity screen = shadowOf(controller.get());
-            ShadowActivity.IntentForResult started = screen.getNextStartedActivityForResult();
-            assertNotNull(started);
-            assertEquals(Intent.ACTION_PICK, started.intent.getAction());
-            assertEquals("One photo, never a video", "image/*", started.intent.getType());
-            // A gallery that answers in ClipData.
-            Uri photo = savedBands();
-            Intent picked = new Intent();
-            picked.setClipData(ClipData.newRawUri("", photo));
-            screen.receiveResult(started.intent, Activity.RESULT_OK, picked);
+            answer(controller);
+            // Nothing goes out until Send.
+            assertTrue(shutter.sent.isEmpty());
+            assertTrue(InstantGallery.holding());
+            assertFalse(controller.get().isFinishing());
+            InstantCropView crop = (InstantCropView) tagged(controller.get(), "instant_crop");
+            assertEquals(new android.graphics.RectF(100, 0, 200, 100), crop.picked());
+            SettingsText text = new SettingsText(app);
+            assertEquals(text.get("instant_crop_send"), ((android.widget.Button) tagged(controller.get(), "instant_crop_send")).getText().toString());
+            assertEquals(text.get("instant_crop_cancel"), ((android.widget.Button) tagged(controller.get(), "instant_crop_cancel")).getText().toString());
+            android.view.View send = tagged(controller.get(), "instant_crop_send");
+            send.performClick();
+            // A second tap while it goes out sends nothing more.
+            send.performClick();
             assertEquals(1, shutter.sent.size());
-            assertFalse("The pick screen closed before the photo was read", controller.get().isFinishing());
+            assertRed("middle", shutter.sent.get(0).getPixel(60, 80));
+            assertFalse("The pick screen closed before the photo went out", controller.get().isFinishing());
             shadowOf(Looper.getMainLooper()).idle();
             assertTrue(controller.get().isFinishing());
         }
+        assertEquals(0, shutter.dropped);
+        assertFalse(InstantGallery.holding());
         assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    @Test @Config(sdk = 36) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void cancelOrBackOnThePickScreenSendsNothing() throws IOException {
+        installGallery();
+        switchOn();
+        Shutter shutter = new Shutter();
+        shutter.hold(camera(120, 160));
+        try (ActivityController<InstantPickActivity> controller = Robolectric.buildActivity(InstantPickActivity.class).setup()) {
+            answer(controller);
+            tagged(controller.get(), "instant_crop_cancel").performClick();
+            assertTrue(controller.get().isFinishing());
+        }
+        assertEquals(1, shutter.dropped);
+        shutter.hold(camera(120, 160));
+        try (ActivityController<InstantPickActivity> controller = Robolectric.buildActivity(InstantPickActivity.class).setup()) {
+            answer(controller);
+            controller.get().onBackPressed();
+            assertTrue(controller.get().isFinishing());
+        }
+        assertEquals(2, shutter.dropped);
+        assertTrue(shutter.sent.isEmpty());
+        assertFalse(InstantGallery.holding());
+        assertFalse(InstantGallery.picked());
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** Android can make the screen again with the photo under its frame. The photo is gone with the old one, so nothing is sent. */
+    @Test @Config(sdk = 36) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aPickScreenMadeAgainWhileChoosingFreesTheShutter() throws IOException {
+        installGallery();
+        switchOn();
+        Shutter shutter = new Shutter();
+        shutter.hold(camera(120, 160));
+        ActivityController<InstantPickActivity> controller = Robolectric.buildActivity(InstantPickActivity.class).setup();
+        answer(controller);
+        android.os.Bundle state = new android.os.Bundle();
+        controller.saveInstanceState(state).pause().stop().destroy();
+        assertTrue(InstantGallery.holding());
+        try (ActivityController<InstantPickActivity> again = Robolectric.buildActivity(InstantPickActivity.class).setup(state)) {
+            assertTrue(again.get().isFinishing());
+            // The gallery isn't opened a second time. What's left on the queue is the shutter's own start of this screen.
+            ShadowActivity.IntentForResult next = shadowOf(again.get()).getNextStartedActivityForResult();
+            assertTrue(next == null || !Intent.ACTION_PICK.equals(next.intent.getAction()));
+        }
+        assertEquals(1, shutter.dropped);
+        assertFalse(InstantGallery.holding());
+        assertTrue(shutter.sent.isEmpty());
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** The square under the frame is what Messenger's own middle cut of the photo keeps, wherever in the pick it is. */
+    @Test @Config(sdk = 36) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void theSquareChosenIsTheMiddleOfWhatGoesOut() throws IOException {
+        installGallery();
+        switchOn();
+        // The blue third, then the green one, for a camera photo taller than wide and one wider than tall.
+        int[][] cameras = {{120, 160}, {160, 120}};
+        for (int[] size : cameras) {
+            Shutter shutter = new Shutter();
+            shutter.hold(camera(size[0], size[1]));
+            pick(savedBands(), new android.graphics.RectF(0, 0, 100, 100), () -> {});
+            shutter.hold(camera(size[0], size[1]));
+            pick(savedBands(), new android.graphics.RectF(220, 10, 300, 90), () -> {});
+            assertEquals(2, shutter.sent.size());
+            for (int i = 0; i < 2; i++) {
+                Bitmap sent = shutter.sent.get(i);
+                assertEquals(size[0], sent.getWidth());
+                assertEquals(size[1], sent.getHeight());
+                // The middle square's corners and its middle.
+                int side = Math.min(size[0], size[1]), left = (size[0] - side) / 2, top = (size[1] - side) / 2;
+                for (int[] at : new int[][] {{left + 2, top + 2}, {left + side - 3, top + side - 3}, {size[0] / 2, size[1] / 2}}) {
+                    int pixel = sent.getPixel(at[0], at[1]);
+                    boolean right = i == 0 ? Color.blue(pixel) > 200 && Color.red(pixel) < 60 && Color.green(pixel) < 60
+                        : Color.green(pixel) > 200 && Color.red(pixel) < 60 && Color.blue(pixel) < 60;
+                    assertTrue(size[0] + "x" + size[1] + " pick " + i + " at " + at[0] + "," + at[1] + " " + Integer.toHexString(pixel), right);
+                }
+            }
+        }
+        assertTrue(Settings.hookErrors.isEmpty());
+    }
+
+    /** Where in the pick a photo's pixels come from: the chosen square in the middle, and the same scale past it. */
+    @Test public void aPhotosMiddleSquareComesFromTheSquareChosen() {
+        // No square chosen: the biggest one in the pick's middle.
+        assertEquals(new android.graphics.RectF(100, 0, 200, 100), InstantGallery.source(300, 100, 120, 120, null));
+        android.graphics.RectF tall = InstantGallery.source(300, 100, 120, 160, null);
+        assertEquals(100f, tall.left, 0.01f);
+        assertEquals(200f, tall.right, 0.01f);
+        assertEquals(-16.67f, tall.top, 0.01f);
+        assertEquals(116.67f, tall.bottom, 0.01f);
+        // A square of 80 in a photo 160 across and 120 down: two thirds of a pixel each, 53.3 either side across.
+        android.graphics.RectF from = InstantGallery.source(300, 100, 160, 120, new android.graphics.RectF(220, 10, 300, 90));
+        assertEquals(206.67f, from.left, 0.01f);
+        assertEquals(313.33f, from.right, 0.01f);
+        assertEquals(10f, from.top, 0.01f);
+        assertEquals(90f, from.bottom, 0.01f);
+        // An empty square is no choice at all.
+        assertEquals(new android.graphics.RectF(100, 0, 200, 100), InstantGallery.source(300, 100, 50, 50, new android.graphics.RectF()));
+    }
+
+    /** With no camera photo to go by, the chosen square itself is what goes out. */
+    @Test @Config(sdk = 36) @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aChosenSquareWithNoCameraPhotoGoesOutAsItIs() {
+        Bitmap own = InstantGallery.fitted(bands(), null, new android.graphics.RectF(10, 10, 90, 90));
+        assertEquals(80, own.getWidth());
+        assertEquals(80, own.getHeight());
+        int pixel = own.getPixel(40, 40);
+        assertTrue(Integer.toHexString(pixel), Color.blue(pixel) > 200 && Color.red(pixel) < 60);
+    }
+
+    private static android.view.MotionEvent fingers(long down, long at, int action, float cx, float cy, float apart) {
+        android.view.MotionEvent.PointerProperties[] which = {new android.view.MotionEvent.PointerProperties(), new android.view.MotionEvent.PointerProperties()};
+        android.view.MotionEvent.PointerCoords[] where = {new android.view.MotionEvent.PointerCoords(), new android.view.MotionEvent.PointerCoords()};
+        for (int i = 0; i < 2; i++) {
+            which[i].id = i;
+            which[i].toolType = android.view.MotionEvent.TOOL_TYPE_FINGER;
+            where[i].x = cx + (i == 0 ? -apart : apart) / 2;
+            where[i].y = cy;
+            where[i].pressure = where[i].size = 1;
+        }
+        return android.view.MotionEvent.obtain(down, at, action, 2, which, where, 0, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+    }
+
+    /** One finger on the photo moves it under the frame, and two fingers moving apart bring it closer. */
+    @Test @Config(sdk = 36, qualifiers = "w411dp-h891dp-xxhdpi") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aFingerDragsThePhotoAndTwoFingersSizeIt() {
+        InstantCropView crop = new InstantCropView(app, Bitmap.createBitmap(1600, 1200, Bitmap.Config.ARGB_8888));
+        crop.measure(android.view.View.MeasureSpec.makeMeasureSpec(1200, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(2400, android.view.View.MeasureSpec.EXACTLY));
+        crop.layout(0, 0, 1200, 2400);
+        assertEquals(new android.graphics.RectF(200, 0, 1400, 1200), crop.picked());
+        float cx = 600, cy = 1200;
+        long down = android.os.SystemClock.uptimeMillis();
+        crop.dispatchTouchEvent(android.view.MotionEvent.obtain(down, down, android.view.MotionEvent.ACTION_DOWN, cx, cy, 0));
+        for (int i = 1; i <= 5; i++) {
+            crop.dispatchTouchEvent(android.view.MotionEvent.obtain(down, down + i * 16, android.view.MotionEvent.ACTION_MOVE, cx + i * 20, cy, 0));
+        }
+        crop.dispatchTouchEvent(android.view.MotionEvent.obtain(down, down + 100, android.view.MotionEvent.ACTION_UP, cx + 100, cy, 0));
+        android.graphics.RectF dragged = crop.picked();
+        // The photo went right with the finger, so the frame shows more of its left, and all of its height still.
+        assertTrue(dragged.toString(), dragged.left < 200 && dragged.left > 0);
+        assertEquals(1200f, dragged.width(), 0.01f);
+        assertEquals(0f, dragged.top, 0.01f);
+
+        int second = 1 << android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        long pinch = down + 1_000;
+        crop.dispatchTouchEvent(android.view.MotionEvent.obtain(pinch, pinch, android.view.MotionEvent.ACTION_DOWN, cx - 300, cy, 0));
+        crop.dispatchTouchEvent(fingers(pinch, pinch + 10, android.view.MotionEvent.ACTION_POINTER_DOWN | second, cx, cy, 600));
+        for (int i = 1; i <= 20; i++) {
+            crop.dispatchTouchEvent(fingers(pinch, pinch + 10 + i * 16, android.view.MotionEvent.ACTION_MOVE, cx, cy, 600 + i * 25));
+        }
+        crop.dispatchTouchEvent(fingers(pinch, pinch + 400, android.view.MotionEvent.ACTION_POINTER_UP | second, cx, cy, 1100));
+        crop.dispatchTouchEvent(android.view.MotionEvent.obtain(pinch, pinch + 420, android.view.MotionEvent.ACTION_UP, cx - 550, cy, 0));
+        android.graphics.RectF closer = crop.picked();
+        assertTrue(closer.toString(), closer.width() < 1100 && closer.width() >= 1200 / InstantCropView.Square.MOST_ZOOM);
+        assertEquals(closer.width(), closer.height(), 0.01f);
+        // Around the frame's middle, so what was in the middle still is.
+        assertEquals(dragged.centerX(), closer.centerX(), 1f);
+        assertEquals(600f, closer.centerY(), 1f);
+
+        // Once the photo is handed over, it's left alone.
+        assertNotNull(crop.take());
+        assertNull(crop.take());
+        assertFalse(crop.dispatchTouchEvent(android.view.MotionEvent.obtain(pinch, pinch + 900, android.view.MotionEvent.ACTION_DOWN, cx, cy, 0)));
+        assertEquals(closer, crop.picked());
+    }
+
+    /** Dragging moves the photo under the frame, pinching sizes it, and the frame never leaves the photo. */
+    @Test public void theFrameStaysInsideThePhotoHoweverItsDraggedOrPinched() {
+        InstantCropView.Square square = new InstantCropView.Square(300, 100);
+        assertEquals(new android.graphics.RectF(100, 0, 200, 100), square.rect());
+        // The photo dragged right by half the frame shows what was to the left.
+        square.drag(250, 0, 500);
+        assertEquals(new android.graphics.RectF(50, 0, 150, 100), square.rect());
+        // Past the edge it stops there, and it can't move up or down at all at this size.
+        square.drag(5_000, 300, 500);
+        assertEquals(new android.graphics.RectF(0, 0, 100, 100), square.rect());
+        square.drag(-50_000, -300, 500);
+        assertEquals(new android.graphics.RectF(200, 0, 300, 100), square.rect());
+
+        // Pinched to twice the size around the frame's middle, the middle stays put.
+        square = new InstantCropView.Square(300, 100);
+        square.pinch(2f, 0, 0, 500);
+        assertEquals(new android.graphics.RectF(125, 25, 175, 75), square.rect());
+        // Around the frame's top left corner, that corner's part of the photo stays under it.
+        square = new InstantCropView.Square(300, 100);
+        square.pinch(2f, -250, -250, 500);
+        assertEquals(new android.graphics.RectF(100, 0, 150, 50), square.rect());
+        // It goes in to a sixth of the shorter side and no further, and back out to all of it and no further.
+        square.pinch(1_000f, 0, 0, 500);
+        assertEquals(100f / InstantCropView.Square.MOST_ZOOM, square.side, 0.001f);
+        square.pinch(0.0001f, 0, 0, 500);
+        assertEquals(100f, square.side, 0.001f);
+        assertEquals(0f, square.rect().top, 0.001f);
+        // A pinch that makes no sense changes nothing.
+        android.graphics.RectF before = square.rect();
+        for (float factor : new float[] {0f, -1f, Float.NaN, Float.POSITIVE_INFINITY}) square.pinch(factor, 10, 10, 500);
+        assertEquals(before, square.rect());
     }
 
     @Test public void closingThePickScreenWithNothingPickedFreesTheShutter() {
@@ -564,8 +798,9 @@ public class InstantGalleryTest {
         switchOn();
         Shutter shutter = new Shutter();
         shutter.hold(camera(120, 160));
-        InstantGallery.picked(app, Uri.fromFile(new File(app.getCacheDir(), "no-such-photo.png")), () -> {});
-        shadowOf(Looper.getMainLooper()).idle();
+        boolean[] done = {false};
+        pick(Uri.fromFile(new File(app.getCacheDir(), "no-such-photo.png")), null, () -> done[0] = true);
+        assertTrue(done[0]);
         assertEquals(new SettingsText(app).get("gallery_failed"), ShadowToast.getTextOfLatestToast());
         assertEquals(1, shutter.dropped);
         assertFalse(InstantGallery.holding());

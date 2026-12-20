@@ -702,6 +702,9 @@ system_camera_ask_help	相機按鈕會先詢問要拍照還是錄影，再開啟
 gallery_missing	找不到可挑選相片的相簿應用程式。
 gallery_failed	無法開啟相簿應用程式。請再試一次。
 instant_gallery_shutter	點按快門即可傳送你的相片。
+instant_crop_hint	拖曳相片並用兩指縮放，選擇 Instant 要顯示的部分。
+instant_crop_send	傳送
+instant_crop_cancel	取消
 message_log_clear	清除紀錄
 message_log_close	關閉
 message_log_title	訊息紀錄
@@ -734,6 +737,11 @@ message_log_now	剛剛
 message_log_ago	%s前
 message_log_quiet_chats	記錄不會通知的聊天室
 message_log_quiet_chats_help	也會記錄已關閉通知和你已限制的聊天室訊息，但不會通知你。你已限制的加密聊天室不會傳送任何內容到手機，所以只能搜尋對方名字來查看。
+message_log_notify_unsent	訊息被收回時通知我
+message_log_notify_unsent_help	有人收回記錄已保存的訊息時顯示通知，包含收回的人和訊息內容。點一下即可在記錄中查看該聊天室已收回的訊息。不會通知的聊天室仍保持安靜。
+message_log_unsent_channel	已收回的訊息
+message_log_unsent_notice	%s 收回了一則訊息
+message_log_unsent_notice_unknown	有一則訊息被收回
 message_log_save_expiring	在訊息被移除前先儲存
 message_log_save_expiring_help	記錄移除訊息之前，會先把訊息加入 Download/Messenger 裡的文字檔，每個月一個檔案。這個檔案沒有加密，能讀取你檔案的應用程式都能看到它。
 message_log_search	搜尋訊息和名稱
@@ -773,7 +781,7 @@ message_log_photo_saved_file	相片已儲存。
 message_log_keep_photos	以原始大小保留相片
 message_log_keep_photos_help	相片寫進記錄時就以傳送時的大小下載，對方收回之後你還是看得到。沒開啟的話，記錄只會留下通知裡的小預覽圖，而且只有在沒有端對端加密的聊天室才有。相片比記錄的其他內容占去多很多空間，訊息消失時它們也一起消失。
 message_log_keep_videos	保留影片
-message_log_keep_videos_help	影片寫進記錄時就先下載，對方收回之後你還是能觀看。Messenger 只在你打開時才下載，所以在那之前被收回就會跟著消失。影片比記錄裡其他東西都占空間，每個最多 16 MB，訊息消失時它們也一起消失。
+message_log_keep_videos_help	影片寫進記錄時就先下載，使用行動數據時也一樣，對方收回之後你還是能觀看。Messenger 只在你打開時才下載，所以在那之前被收回就會跟著消失。影片比記錄裡其他東西都占空間，每個最多 100 MB，訊息消失時它們也一起消失。記錄的所有檔案最多占用手機可用空間的十分之一，而且絕不超過 5 GB，最舊的會先刪除。
 message_log_video_title	影片
 message_log_video_hint	從記錄自己的副本播放，那份副本在這支手機上一直是加密的。
 message_log_video_play	播放影片
@@ -1108,7 +1116,7 @@ paste_photo.description	你貼到聊天室的相片會像從相簿選取的項�
 send_audio.title	將音訊檔案以語音訊息傳送
 send_audio.description	在聊天室 + 選單中用「檔案」傳送的音訊檔案（例如 MP3）會以語音訊息送出，對方可直接在聊天室中播放，而不是需要下載的檔案。
 instant_gallery.title	從相簿傳送 Instants
-instant_gallery.description	在 Instants 中按住快門約半秒，會開啟手機的相簿應用程式，而不是拍照；輕點快門仍會照常拍照。你選取的相片會裁成相機畫面的形狀，作為 Instant 傳出。從相簿返回而沒有選取，就不會傳送任何內容。
+instant_gallery.description	在 Instants 中按住快門約半秒，會開啟手機的相簿應用程式，而不是拍照；輕點快門仍會照常拍照。你選取的相片會顯示在正方形外框下：拖曳並用兩指縮放，選擇要作為 Instant 傳出的部分，再點「傳送」。直接返回就不會傳送任何內容。
 view_once_anywhere.title	在每個聊天都提供查看一次
 view_once_anywhere.description	Messenger 的相簿只在部分聊天顯示查看一次的開關，群組永遠沒有。這會在相簿開啟的每個地方都提供那個開關。對方的 Messenger 是否把它當成查看一次，仍然由 Meta 決定。
 external_browser.title	在外部開啟網頁連結

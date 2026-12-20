@@ -258,7 +258,7 @@ public final class SettingsActivity extends Activity {
         {"gallery_to_chat", "Put gallery picks in the chat", "With Open your gallery app on, what you pick goes into the chat's message box like Messenger's own gallery, instead of the editor or the Send to sheet. Nothing sends until you tap Send. A chat that was already open needs opening again.", "photos_videos"},
         {"paste_photo", "Paste a photo into the chat", "A photo you paste into a chat goes into the chat's message box like a pick from your gallery, instead of going out on its own. Nothing sends until you tap Send, so you can add a caption or change your mind. Pasted text and the keyboard's GIFs work as they did. A chat that was already open needs opening again.", "photos_videos"},
         {"send_audio", "Send audio files as voice messages", "An audio file you send with File in a chat's + menu, an MP3 for one, goes out as a voice message the other person plays right in the chat instead of a file to download.", "photos_videos"},
-        {"instant_gallery", "Send Instants from your gallery", "Holding the shutter in Instants for about half a second opens your phone's gallery app instead of taking a photo. A tap still takes one. The photo you pick goes out as the Instant, cut to the camera's shape. Back out of the gallery and nothing is sent.", "photos_videos"},
+        {"instant_gallery", "Send Instants from your gallery", "Holding the shutter in Instants for about half a second opens your phone's gallery app instead of taking a photo. A tap still takes one. The photo you pick shows under a square frame: drag and pinch it to choose what goes out as the Instant, then tap Send. Back out and nothing is sent.", "photos_videos"},
         {"view_once_anywhere", "Offer View once in every chat", "Messenger's gallery shows the View once toggle in some chats only, so a group never gets it. This offers it everywhere the gallery opens. Whether the other side's Messenger treats it as View once is still up to Meta.", "photos_videos"},
         {"external_browser", "Open web links externally", "Opens web links (http and https) in your default browser. Other link types work as before.", "links_bubbles"},
         {"link_player", "Play video links in the chat", "A shared YouTube, TikTok, Instagram or Facebook video plays in a window over the chat instead of sending you to the app or the browser. The video comes from the site's own player, and the window keeps no cookies. Shortened links (youtu.be aside), Facebook stories and anything that isn't a video page open the way they always did.", "links_bubbles"},
@@ -468,7 +468,8 @@ public final class SettingsActivity extends Activity {
         // Coming back from a rotation or a restart keeps whatever was showing.
         if (state == null && onlyForTheLog()) {
             String thread = getIntent().getStringExtra(MessageLogSheet.THREAD_EXTRA);
-            root.post(() -> messageLog.showMessageLog(thread));
+            boolean unsentOnly = getIntent().getBooleanExtra(MessageLogSheet.UNSENT_EXTRA, false);
+            root.post(() -> messageLog.showMessageLog(thread, unsentOnly));
         }
         // #275: a chat menu's Schedule a message opens straight into its sheet, the same way.
         if (state == null && onlyForTheSchedule()) root.post(() -> scheduledMessages.show(getIntent().getStringExtra(ScheduledMessages.OPEN_EXTRA),
@@ -1315,6 +1316,8 @@ public final class SettingsActivity extends Activity {
                     ui.add(wrapper, controlRow(MessageLogButton.CHAT_KEY, text.format(MessageLogButton.CHAT_KEY),
                         text.format("message_log_chat_row_help"), false), 8);
                     ui.add(wrapper, controlRow(QuietChats.KEY, text.format(QuietChats.KEY), text.format("message_log_quiet_chats_help"), false), 8);
+                    ui.add(wrapper, controlRow(MessageLogNotice.KEY, text.format(MessageLogNotice.KEY),
+                        text.format("message_log_notify_unsent_help"), false), 8);
                     ui.add(wrapper, controlRow(MessageLog.KEEP_PHOTOS, text.format(MessageLog.KEEP_PHOTOS),
                         text.format("message_log_keep_photos_help"), false), 8);
                     ui.add(wrapper, controlRow(MessageLog.KEEP_VIDEOS, text.format(MessageLog.KEEP_VIDEOS),
@@ -2562,6 +2565,7 @@ public final class SettingsActivity extends Activity {
                     inside += " " + text.get(MessageLogButton.MENU_KEY) + " " + text.get("message_log_menu_row_help");
                 inside += " " + text.get(MessageLogButton.CHAT_KEY) + " " + text.get("message_log_chat_row_help");
                 inside += " " + text.get(QuietChats.KEY) + " " + text.get("message_log_quiet_chats_help");
+                inside += " " + text.get(MessageLogNotice.KEY) + " " + text.get("message_log_notify_unsent_help");
                 inside += " " + text.get(MessageLog.KEEP_VOICE) + " " + text.get("message_log_keep_voice_help");
                 inside += " " + text.get(MessageLog.KEEP_PHOTOS) + " " + text.get("message_log_keep_photos_help");
                 inside += " " + text.get(MessageLog.KEEP_VIDEOS) + " " + text.get("message_log_keep_videos_help");

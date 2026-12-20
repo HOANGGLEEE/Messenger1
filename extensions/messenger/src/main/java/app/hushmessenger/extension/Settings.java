@@ -576,6 +576,7 @@ public final class Settings {
         owners.put(MessageLog.KEEP_VOICE, MessageLog.KEY);
         owners.put(MessageLog.KEEP_PHOTOS, MessageLog.KEY);
         owners.put(MessageLog.KEEP_VIDEOS, MessageLog.KEY);
+        owners.put(MessageLogNotice.KEY, MessageLog.KEY);
         owners.put(QuietChats.KEY, MessageLog.KEY);
         owners.put(MessageLogButton.KEY, MessageLog.KEY);
         owners.put(MessageLogButton.MENU_KEY, MessageLog.KEY);
@@ -1537,7 +1538,7 @@ public final class Settings {
         if (found == null && kept) INCOMING_SHAPE.set(MessageLogAttachment.shapeOf(message));
         else INCOMING_SHAPE.remove();
         // An encrypted chat's message waits for Messenger's lookup by its time, with media of its own on it or not.
-        if ((found == null || found.kind == null) && kept) INCOMING_TIMES.set(MessageLogAttachment.timesOf(message));
+        if ((found == null || found.kind == null) && MessageLogAttachment.keptAny()) INCOMING_TIMES.set(MessageLogAttachment.timesOf(message));
         else INCOMING_TIMES.remove();
         String link = MessageLogLink.shared(message);
         if (link == null) INCOMING_LINK.remove();
@@ -1581,8 +1582,16 @@ public final class Settings {
      * attachment on it, so this is where the log learns where that message's photo or video is.
      */
     public static void encryptedMediaLookedUp(Object row, Object address) {
+        encryptedMediaLookedUp(row, address, null, null);
+    }
+
+    /**
+     * The same with what the row names its file by, the attachment's number and the file's own token. Messenger builds no
+     * address for a voice message, which has no preview picture, and those two are what the log finds it with.
+     */
+    public static void encryptedMediaLookedUp(Object row, Object address, String pk, String file) {
         try {
-            if (wouldUse(MessageLog.KEY)) MessageLogAttachment.lookedUp(row, address);
+            if (wouldUse(MessageLog.KEY)) MessageLogAttachment.lookedUp(row, address, pk, file);
         } catch (Throwable unreadable) {
             hookFailedPrivately(MessageLog.KEY, "Can't read an encrypted chat's looked-up media", unreadable);
         }

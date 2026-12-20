@@ -7,9 +7,12 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Handler;
@@ -34,9 +37,10 @@ import java.util.concurrent.TimeUnit;
  * when a finger goes down on it ([pressDown]) and comes up ([pressUp]), and takes the photo with its trigger ([shutter]
  * asks first). A tap goes on as Messenger's own photo. A press still down a long press later takes its photo right then
  * and marks the capture as held, and Messenger's own photo when it's let go is skipped. With the switch on, the patch
- * asks [capture] first. A held capture is kept back and the gallery opens, and once a photo is picked the callback runs
- * again, where [frame] hands the pick over in place of the camera's photo. A back-out runs it with a failing read, which
- * is Messenger's own drop of a capture it couldn't use, so nothing is sent and the shutter is free.
+ * asks [capture] first. A held capture is kept back and the gallery opens. The photo picked there shows under a square
+ * frame ({@link InstantCropView}), and once the square to send is chosen the callback runs again, where [frame] hands the
+ * pick over in place of the camera's photo. A back-out runs it with a failing read, which is Messenger's own drop of a
+ * capture it couldn't use, so nothing is sent and the shutter is free.
  */
 public final class InstantGallery {
     static final String KEY = "instant_gallery";
@@ -76,6 +80,8 @@ public final class InstantGallery {
     private static Press held;
     /** A decoded pick waiting for the callback's first photo read. */
     private static Bitmap pending;
+    /** The square of [pending] to send, in its own pixels, or null for the biggest one in its middle. */
+    private static RectF pendingSquare;
     /** The camera's thread whose press goes out with [pending], set when a press finds a pick still waiting. */
     private static Thread armed;
     /** The thread running a held press again, so its own entry check lets it through. */
@@ -106,6 +112,7 @@ public final class InstantGallery {
         held = null;
         if (pending != null) pending.recycle();
         pending = null;
+        pendingSquare = null;
         armed = replaying = cancelling = null;
     }
 
@@ -278,15 +285,18 @@ public final class InstantGallery {
     public static Bitmap frame(Bitmap camera) {
         Thread current = Thread.currentThread();
         Bitmap pick;
+        RectF square;
         synchronized (InstantGallery.class) {
             if (current == cancelling) throw new IllegalStateException("the gallery closed without a pick");
             if (pending == null || (current != replaying && current != armed)) return camera;
             pick = pending;
+            square = pendingSquare;
             pending = null;
+            pendingSquare = null;
             armed = null;
         }
         try {
-            return fitted(pick, camera);
+            return fitted(pick, camera, square);
         } catch (RuntimeException error) {
             Settings.hookFailedPrivately(KEY, "Couldn't fit the picked photo", error);
             throw error;
@@ -316,45 +326,67 @@ public final class InstantGallery {
     }
 
     /**
-     * The pick screen's answer, on the worker: decodes the photo, then runs the held press again with it. [done] runs
-     * after, so the pick screen (whose read grant the decode needs) stays until then.
+     * Decodes the picked photo on the worker and hands it to [shown] on the main thread, for the pick screen to show
+     * under its frame. The pick screen stays until then, since the gallery's read grant goes with it. A photo that can't
+     * be read says so, drops the held press and hands over null.
      */
-    static void picked(Context context, Uri uri, Runnable done) {
+    static void open(Context context, Uri uri, java.util.function.Consumer<Bitmap> shown) {
+        work.execute(() -> {
+            Bitmap photo = read(context, uri);
+            MAIN.post(() -> shown.accept(photo));
+        });
+    }
+
+    /**
+     * Sends [square] of [photo], which {@link #open} handed over, or the biggest square in its middle when that's null,
+     * by running the held press again on the worker. The photo is this class's from here on. [done] runs on the main
+     * thread after.
+     */
+    static void send(Context context, Bitmap photo, RectF square, Runnable done) {
         work.execute(() -> {
             try {
-                Bitmap photo;
-                try {
-                    photo = decode(context, uri);
-                } catch (IOException | RuntimeException | OutOfMemoryError unreadable) {
-                    if (!(unreadable instanceof IOException)) Settings.hookFailedPrivately(KEY, "Couldn't read the picked photo", unreadable);
-                    say(context, "gallery_failed");
-                    Press press = take();
-                    if (press != null) cancel(press);
-                    return;
-                }
-                // The switch can go off, or Pause come on, while the gallery is open.
-                boolean on = Settings.wouldUse(KEY);
-                Press press;
-                synchronized (InstantGallery.class) {
-                    press = held;
-                    held = null;
-                    if (press != null && on) {
-                        if (pending != null) pending.recycle();
-                        pending = photo;
-                    }
-                }
-                if (press == null || !on) {
-                    photo.recycle();
-                    if (press != null) cancel(press);
-                    return;
-                }
-                replay(press, false);
-                // Messenger had already let go of that press, so the pick waits for the next one.
-                if (picked()) say(context, "instant_gallery_shutter");
+                go(context, photo, square);
             } finally {
                 MAIN.post(done);
             }
         });
+    }
+
+    /** The picked photo decoded, or null after saying it can't be read and dropping the held press. */
+    private static Bitmap read(Context context, Uri uri) {
+        try {
+            return decode(context, uri);
+        } catch (IOException | RuntimeException | OutOfMemoryError unreadable) {
+            if (!(unreadable instanceof IOException)) Settings.hookFailedPrivately(KEY, "Couldn't read the picked photo", unreadable);
+            say(context, "gallery_failed");
+            Press press = take();
+            if (press != null) cancel(press);
+            return null;
+        }
+    }
+
+    /** Runs the held press again with [photo], whose [square] goes out, or lets the photo go when nothing waits for it. */
+    private static void go(Context context, Bitmap photo, RectF square) {
+        // The switch can go off, or Pause come on, while the gallery is open.
+        boolean on = Settings.wouldUse(KEY);
+        Press press;
+        synchronized (InstantGallery.class) {
+            press = held;
+            held = null;
+            if (press != null && on) {
+                if (pending != null) pending.recycle();
+                pending = photo;
+                pendingSquare = square;
+            }
+        }
+        if (press == null || !on) {
+            photo.recycle();
+            if (press != null) cancel(press);
+            return;
+        }
+        replay(press, false);
+        // Messenger had already let go of that press, so the pick waits for the next one.
+        if (picked()) say(context, "instant_gallery_shutter");
     }
 
     /** The pick screen closed with nothing picked: the held press is dropped and the shutter frees up. */
@@ -375,6 +407,7 @@ public final class InstantGallery {
         held = null;
         if (pending != null) pending.recycle();
         pending = null;
+        pendingSquare = null;
         armed = null;
         if (press != null) work.execute(() -> cancel(press));
     }
@@ -448,33 +481,59 @@ public final class InstantGallery {
     }
 
     /**
-     * [pick] cut to the camera photo's shape from its middle and sized like it (never over MAX_EDGE), as a new ARGB_8888
-     * bitmap the callback can square, copy or recycle like its own. Recycles [pick].
+     * Messenger sends the middle square of the photo its camera took, so [pick] is drawn at the camera photo's size (never
+     * over MAX_EDGE) with [square] of it, or the biggest square in its middle when that's null, as the middle square. What
+     * the camera's photo has past that square comes from around [square] the same way, and where the pick has run out the
+     * picture is mirrored, which only shows if Messenger sends more than the square. The answer is a new ARGB_8888 bitmap
+     * the callback can square, copy or recycle like its own. Recycles [pick].
      */
-    static Bitmap fitted(Bitmap pick, Bitmap camera) {
+    static Bitmap fitted(Bitmap pick, Bitmap camera, RectF square) {
         int width = pick.getWidth(), height = pick.getHeight();
         if (camera != null && !camera.isRecycled() && camera.getWidth() > 0 && camera.getHeight() > 0) {
             width = camera.getWidth();
             height = camera.getHeight();
+        } else if (square != null) {
+            // With no camera photo to go by, the square itself is what goes out.
+            width = height = Math.max(1, Math.round(square.width()));
         }
         int longest = Math.max(width, height);
         if (longest > MAX_EDGE) {
             width = Math.max(1, Math.round(width * (float) MAX_EDGE / longest));
             height = Math.max(1, Math.round(height * (float) MAX_EDGE / longest));
         }
-        // The largest middle part of the pick with the target's shape.
-        Rect from;
-        if ((long) pick.getWidth() * height > (long) pick.getHeight() * width) {
-            int cut = (int) ((long) pick.getHeight() * width / height);
-            from = new Rect((pick.getWidth() - cut) / 2, 0, (pick.getWidth() - cut) / 2 + cut, pick.getHeight());
-        } else {
-            int cut = (int) ((long) pick.getWidth() * height / width);
-            from = new Rect(0, (pick.getHeight() - cut) / 2, pick.getWidth(), (pick.getHeight() - cut) / 2 + cut);
-        }
+        Matrix place = new Matrix();
+        place.setRectToRect(source(pick.getWidth(), pick.getHeight(), width, height, square), new RectF(0, 0, width, height),
+            Matrix.ScaleToFit.FILL);
+        BitmapShader picture = new BitmapShader(pick, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR);
+        picture.setLocalMatrix(place);
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        paint.setShader(picture);
         Bitmap shaped = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        new Canvas(shaped).drawBitmap(pick, from, new Rect(0, 0, width, height), new Paint(Paint.FILTER_BITMAP_FLAG));
+        new Canvas(shaped).drawRect(0, 0, width, height, paint);
         pick.recycle();
         return shaped;
+    }
+
+    /** {@link #fitted(Bitmap, Bitmap, RectF)} with the biggest square in the pick's middle. */
+    static Bitmap fitted(Bitmap pick, Bitmap camera) {
+        return fitted(pick, camera, null);
+    }
+
+    /**
+     * The part of a [pickWidth] by [pickHeight] pick that fills a [width] by [height] photo whose middle square shows
+     * [square], or the biggest square in the pick's middle when that's null. It reaches past the pick's edges where the
+     * photo is longer one way than the square.
+     */
+    static RectF source(int pickWidth, int pickHeight, int width, int height, RectF square) {
+        float side = Math.min(pickWidth, pickHeight), x = pickWidth / 2f, y = pickHeight / 2f;
+        if (square != null && square.width() > 0) {
+            side = square.width();
+            x = square.centerX();
+            y = square.centerY();
+        }
+        // How many of the pick's pixels each of the photo's takes.
+        float each = side / Math.min(width, height);
+        return new RectF(x - width * each / 2f, y - height * each / 2f, x + width * each / 2f, y + height * each / 2f);
     }
 
     private static void say(Context context, String message) {
